@@ -1,0 +1,59 @@
+package ru.safeclean.storage
+
+import android.Manifest
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.provider.DocumentsContract
+import android.provider.MediaStore
+import ru.safeclean.core.AccessScope
+import ru.safeclean.core.SourceKind
+
+class SourceSelection(private val context: Context) {
+    private val prefs = context.getSharedPreferences("scan_sources", Context.MODE_PRIVATE)
+    val trees: Set<String> get() = prefs.getStringSet("trees", emptySet()).orEmpty().toSet()
+    var mediaEnabled: Boolean
+        get() = prefs.getBoolean("media", false)
+        set(value) { prefs.edit().putBoolean("media", value).apply() }
+
+    fun addTree(uri: Uri) {
+        context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        prefs.edit().putStringSet("trees", trees + uri.toString()).apply()
+    }
+
+    fun removeTree(value: String) {
+        prefs.edit().putStringSet("trees", trees - value).apply()
+        try {
+            context.contentResolver.releasePersistableUriPermission(Uri.parse(value), Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        } catch (_: SecurityException) {
+            // Access may already have been revoked outside the app.
+        }
+    }
+
+    fun scopes(): List<AccessScope> = buildList {
+        for (tree in trees.sorted()) add(AccessScope(SourceKind.SAF, tree))
+        if (mediaEnabled) {
+            for (collection in listOf(MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                MediaStore.Video.Media.EXTERNAL_CONTENT_URI, MediaStore.Audio.Media.EXTERNAL_CONTENT_URI))
+                add(AccessScope(SourceKind.MEDIA_STORE, collection.toString()))
+        }
+    }
+
+    fun fullMediaAccess() = mediaPermissions().filterNot {
+        it == "android.permission.READ_MEDIA_VISUAL_USER_SELECTED"
+    }.all { context.checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED }
+
+    companion object {
+        fun treeLabel(uri: String): String = DocumentsContract.getTreeDocumentId(Uri.parse(uri))
+        fun mediaPermissions(): Array<String> = when {
+            Build.VERSION.SDK_INT >= 34 -> arrayOf(Manifest.permission.READ_MEDIA_IMAGES,
+                Manifest.permission.READ_MEDIA_VIDEO, Manifest.permission.READ_MEDIA_AUDIO,
+                Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)
+            Build.VERSION.SDK_INT >= 33 -> arrayOf(Manifest.permission.READ_MEDIA_IMAGES,
+                Manifest.permission.READ_MEDIA_VIDEO, Manifest.permission.READ_MEDIA_AUDIO)
+            else -> arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
+        }
+    }
+}
