@@ -3,7 +3,7 @@ package ru.safeclean.core
 import java.io.FileNotFoundException
 import java.io.IOException
 
-enum class SourceKind { SAF, MEDIA_STORE }
+enum class SourceKind { SAF, MEDIA_STORE, PREVIEW_CACHE }
 data class AccessScope(val kind: SourceKind, val uri: String)
 data class ObjectId(val kind: SourceKind, val uri: String)
 
@@ -19,6 +19,7 @@ data class InventoryEntry(
     val relativePath: String?,
     val documentFlags: Int?,
     val canonicalKey: String?,
+    val ownerPackage: String? = null,
 ) {
     val observationKey: String get() = canonicalKey ?: "${id.kind}:${id.uri}"
 }

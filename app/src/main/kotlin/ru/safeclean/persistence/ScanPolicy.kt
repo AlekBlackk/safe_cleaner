@@ -1,0 +1,34 @@
+package ru.safeclean.persistence
+
+import android.content.Context
+import ru.safeclean.core.*
+
+class ScanPolicy(context: Context) {
+    private val dao = SafeCleanDatabase.open(context).policy()
+
+    fun rules(): AnalysisRules {
+        val defaults = AnalysisRules()
+        dao.installRules(SafeCleanDatabase.Rules().apply {
+            version = defaults.version
+            oldDays = defaults.oldDays
+            largeBytes = defaults.largeBytes
+        })
+        val latest = dao.latestRules()
+        return AnalysisRules(latest.version, latest.oldDays, latest.largeBytes)
+    }
+
+    fun exclusions(): List<Exclusion> = dao.exclusions().map {
+        Exclusion(ObjectId(SourceKind.valueOf(it.source), it.uri), it.canonicalKey, it.directory)
+    }
+
+    fun protect(entry: InventoryEntry) {
+        dao.protect(SafeCleanDatabase.Excluded().apply {
+            source = entry.id.kind.name
+            uri = entry.id.uri
+            canonicalKey = entry.canonicalKey
+            directory = entry.isDirectory
+        })
+    }
+
+    fun unprotect(id: ObjectId) = dao.unprotect(id.kind.name, id.uri)
+}

@@ -1,0 +1,224 @@
+package ru.safeclean.core
+
+import java.io.InputStream
+import java.security.MessageDigest
+import java.util.Locale
+
+enum class SafetyLevel { SAFE, REVIEW, PROTECTED }
+enum class Category { PREVIEW_CACHE, EXACT_COPY, KEEPER, SIMILAR_IMAGE, OLD_APK, DOWNLOAD, LARGE, EMPTY_DIRECTORY, PACKAGE_REMNANT, PROTECTED, UNKNOWN }
+
+data class Exclusion(val id: ObjectId, val canonicalKey: String?, val directory: Boolean)
+
+data class AnalysisRules(
+    val version: Int = 1,
+    val oldDays: Int = 90,
+    val largeBytes: Long = 100L * 1024 * 1024,
+) {
+    init { require(version > 0 && oldDays in 1..3650 && largeBytes > 0) }
+}
+
+data class DuplicateEvidence(
+    val keeper: InventoryEntry, val sha256: String, val sizeBytes: Long,
+    val candidateFile: BackingFile, val keeperFile: BackingFile,
+)
+
+data class Finding(
+    val entry: InventoryEntry, val category: Category, val level: SafetyLevel,
+    val explanation: String, val duplicate: DuplicateEvidence? = null,
+    val similarTo: ObjectId? = null,
+)
+
+data class AnalysisResult(val findings: List<Finding>, val rulesVersion: Int)
+data class FilePair(val candidate: BackingFile, val keeper: BackingFile)
+data class ImageSignature(val gradient: Long, val red: Int, val green: Int, val blue: Int) {
+    fun resembles(other: ImageSignature): Boolean =
+        java.lang.Long.bitCount(gradient xor other.gradient) <= 5 &&
+            kotlin.math.abs(red - other.red) <= 28 && kotlin.math.abs(green - other.green) <= 28 &&
+            kotlin.math.abs(blue - other.blue) <= 28
+}
+
+interface AnalysisReader {
+    fun digest(entry: InventoryEntry): String?
+    /** The adapter must hold both trusted regular descriptors open while comparing identities. */
+    fun independentPair(candidate: InventoryEntry, keeper: InventoryEntry): FilePair?
+    fun image(entry: InventoryEntry): ImageSignature?
+    fun validApk(entry: InventoryEntry): Boolean
+    fun removedOwner(packageName: String): Boolean
+}
+
+fun streamSha256(stream: InputStream, expectedSize: Long, checkCancelled: () -> Unit): String? {
+    val digest = MessageDigest.getInstance("SHA-256")
+    val buffer = ByteArray(64 * 1024)
+    var bytes = 0L
+    while (true) {
+        checkCancelled()
+        val count = stream.read(buffer)
+        if (count < 0) break
+        if (count == 0 || count > expectedSize - bytes) return null
+        digest.update(buffer, 0, count)
+        bytes += count
+    }
+    return if (bytes == expectedSize) digest.digest().joinToString("") { "%02x".format(it) } else null
+}
+
+/** Match a path component, including the root of a volume, across overlapping local providers. */
+private fun covers(parent: String, child: String): Boolean {
+    if (parent == child) return true
+    if (!parent.startsWith("local:") || !child.startsWith("local:")) return false
+    val prefix = if (parent.substringAfter("local:").endsWith(':')) parent else parent.trimEnd('/') + "/"
+    return child.startsWith(prefix, ignoreCase = true)
+}
+
+class ProtectionIndex(entries: List<InventoryEntry>, private val exclusions: List<Exclusion>) {
+    private val byId = entries.associateBy { it.id }
+    private val aliases = entries.groupBy { it.observationKey }
+
+    fun reason(entry: InventoryEntry): String? {
+        val observations = aliases[entry.observationKey].orEmpty().ifEmpty { listOf(entry) }
+        if (observations.any { observation ->
+                val ids = observation.ancestors + observation.id
+                exclusions.any { exclusion ->
+                    exclusion.id in ids || exclusion.canonicalKey?.let { key ->
+                        ids.any { byId[it]?.canonicalKey == key } ||
+                            observation.canonicalKey?.let { other ->
+                                key.equals(other, ignoreCase = true) || exclusion.directory && covers(key, other)
+                            } == true
+                    } == true
+                }
+            }) return "Файл или родительская папка входят в список исключений."
+        if (entry.id.kind == SourceKind.PREVIEW_CACHE) return null
+        val path = entry.canonicalKey?.takeIf { it.startsWith("local:") }
+            ?.substringAfter("local:")?.substringAfter(':')
+            ?: return "Провайдер не подтвердил расположение объекта."
+        val segments = path.lowercase(Locale.ROOT).split('/')
+        val extension = entry.name.substringAfterLast('.', "").lowercase(Locale.ROOT)
+        if (segments.any { it in importantFolders || it.startsWith('.') } || extension in importantExtensions ||
+            entry.mimeType in importantMimeTypes ||
+            segments.firstOrNull() == "documents" && entry.mimeType?.startsWith("text/") == true)
+            return "Защищённая область, пользовательский документ, настройки, сохранение или резервная копия."
+        if (entry.isDirectory && observations.any { it.ancestors.isEmpty() })
+            return "Корень предоставленной области сохраняется."
+        return null
+    }
+
+    private companion object {
+        val importantFolders = setOf("android", "system", "data", "obb", "backup", "backups",
+            "резервные копии", "saves", "savegames", "settings", "config", "keys", "ключи", "passwords")
+        val importantExtensions = setOf("bak", "backup", "db", "sqlite", "sqlite3", "sav", "keystore",
+            "key", "pem", "p12", "pfx", "gpg", "asc", "kdbx", "conf", "ini", "cfg", "doc", "docx",
+            "xls", "xlsx", "odt", "ods", "pdf", "rtf", "ppt", "pptx", "jks")
+        val importantMimeTypes = setOf("application/pdf", "application/msword", "application/pkcs12",
+            "application/pgp-keys", "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
+    }
+}
+
+class FileAnalyzer(private val reader: AnalysisReader) {
+    fun analyze(
+        inventory: InventoryResult, exclusions: List<Exclusion>, rules: AnalysisRules,
+        nowMillis: Long, checkCancelled: () -> Unit,
+    ): AnalysisResult {
+        checkCancelled()
+        val protection = ProtectionIndex(inventory.entries, exclusions)
+        val parents = inventory.entries.mapNotNull { it.ancestors.lastOrNull() }.toSet()
+        val incomplete = inventory.skips.map { it.scope }.toSet()
+        val findings = LinkedHashMap<String, Finding>()
+        for (entry in inventory.uniqueEntries) {
+            checkCancelled()
+            val protected = protection.reason(entry)
+            val empty = entry.isDirectory && !inventory.cancelled && entry.scope !in incomplete && entry.id !in parents
+            findings[entry.observationKey] = when {
+                protected != null -> Finding(entry, Category.PROTECTED, SafetyLevel.PROTECTED, protected)
+                else -> classify(entry, rules, nowMillis, empty)
+            }
+        }
+        if (!inventory.cancelled) {
+            exactCopies(findings, checkCancelled)
+            similarImages(findings, checkCancelled)
+        }
+        return AnalysisResult(findings.values.toList(), rules.version)
+    }
+
+    private fun classify(entry: InventoryEntry, rules: AnalysisRules, now: Long, empty: Boolean): Finding {
+        fun review(category: Category, reason: String) = Finding(entry, category, SafetyLevel.REVIEW, reason)
+        val old = entry.modifiedMillis?.let { it in 1..(now - rules.oldDays * 86_400_000L) } == true
+        val recognized = entry.mimeType?.let { it.startsWith("image/") || it.startsWith("audio/") ||
+            it.startsWith("video/") || it.startsWith("text/") || it == "application/pdf" } == true
+        val download = entry.relativePath?.trim('/')?.substringBefore('/')?.equals("Download", true) == true
+        return when {
+            entry.id.kind == SourceKind.PREVIEW_CACHE && !entry.isDirectory ->
+                Finding(entry, Category.PREVIEW_CACHE, SafetyLevel.SAFE, "Эскиз создан SafeClean из оригинала и может быть построен повторно.")
+            empty -> review(Category.EMPTY_DIRECTORY, "Папка полностью прочитана и не содержит объектов.")
+            entry.isDirectory -> Finding(entry, Category.UNKNOWN, SafetyLevel.PROTECTED, "Содержимое папки сохраняется.")
+            old && (entry.mimeType == "application/vnd.android.package-archive" || entry.name.endsWith(".apk", true)) &&
+                reader.validApk(entry) -> review(Category.OLD_APK, "Android распознал установщик, который не менялся более ${rules.oldDays} дней.")
+            recognized && download && old -> review(Category.DOWNLOAD, "Файл находится в загрузках и не менялся более ${rules.oldDays} дней. Проверьте, нужен ли он.")
+            entry.ownerPackage != null && download && reader.removedOwner(entry.ownerPackage) ->
+                review(Category.PACKAGE_REMNANT, "Владелец загрузки по MediaStore — ${entry.ownerPackage}. Android сохранил запись об удалённом пакете. Проверьте содержимое вручную.")
+            recognized && (entry.sizeBytes ?: 0) >= rules.largeBytes -> review(Category.LARGE, "Файл занимает много места. Решение принимает владелец.")
+            else -> Finding(entry, Category.UNKNOWN, SafetyLevel.PROTECTED, "Назначение или необходимость очистки не подтверждены.")
+        }
+    }
+
+    private fun exactCopies(findings: MutableMap<String, Finding>, checkCancelled: () -> Unit) {
+        val bySize = findings.values.map { it.entry }.filter {
+            !it.isDirectory && (it.sizeBytes ?: 0) > 0 && it.id.kind != SourceKind.PREVIEW_CACHE
+        }.groupBy { it.sizeBytes!! }
+        for ((size, entries) in bySize) {
+            if (entries.size < 2) continue
+            val byDigest = entries.mapNotNull { entry ->
+                checkCancelled()
+                reader.digest(entry)?.let { it to entry }
+            }.groupBy({ it.first }, { it.second })
+            for ((sha, matches) in byDigest) {
+                if (matches.size < 2) continue
+                // Keep one anchor for the entire content group, even when some identities are inconclusive.
+                val protected = matches.filter { findings.getValue(it.observationKey).category == Category.PROTECTED }
+                val keeper = protected.firstOrNull() ?: matches.first()
+                var confirmed = false
+                for (candidate in matches) {
+                    checkCancelled()
+                    if (candidate == keeper) continue
+                    if (findings.getValue(candidate.observationKey).category == Category.PROTECTED) continue
+                    val pair = verifiedPair(candidate, keeper)
+                    if (pair == null || protected.any { it != keeper && verifiedPair(candidate, it) == null }) {
+                        findings[candidate.observationKey] = Finding(candidate, Category.PROTECTED, SafetyLevel.PROTECTED,
+                            "Содержимое совпало. Независимость от сохраняемых файлов не подтверждена.")
+                        continue
+                    }
+                    val evidence = DuplicateEvidence(keeper, sha, size, pair.candidate, pair.keeper)
+                    confirmed = true
+                    findings[candidate.observationKey] = Finding(candidate, Category.EXACT_COPY, SafetyLevel.REVIEW,
+                        "Размер и SHA-256 совпадают с отдельным файлом «${keeper.name}». Одна копия защищена.", evidence)
+                }
+                if (findings.getValue(keeper.observationKey).category != Category.PROTECTED)
+                    findings[keeper.observationKey] = if (confirmed)
+                        Finding(keeper, Category.KEEPER, SafetyLevel.PROTECTED, "Сохраняемая копия группы точных дубликатов.")
+                    else Finding(keeper, Category.PROTECTED, SafetyLevel.PROTECTED, "Отдельная копия файла не подтверждена.")
+            }
+        }
+    }
+
+    private fun verifiedPair(candidate: InventoryEntry, keeper: InventoryEntry): FilePair? =
+        reader.independentPair(candidate, keeper)?.takeIf {
+            identityRelation(candidate, keeper, it.candidate, it.keeper) == IdentityRelation.INDEPENDENT
+        }
+
+    private fun similarImages(findings: MutableMap<String, Finding>, checkCancelled: () -> Unit) {
+        // With at most five differing bits, at least one of six disjoint bands stays equal.
+        val bands = Array(6) { HashMap<Int, MutableList<Pair<InventoryEntry, ImageSignature>>>() }
+        for (finding in findings.values.toList()) {
+            val entry = finding.entry
+            if (entry.mimeType?.startsWith("image/") != true || entry.isDirectory ||
+                finding.category in setOf(Category.PROTECTED, Category.EXACT_COPY, Category.PREVIEW_CACHE)) continue
+            checkCancelled()
+            val signature = reader.image(entry) ?: continue
+            val keys = bands.indices.map { index -> ((signature.gradient ushr (index * 11)) and 2047).toInt() }
+            val match = keys.indices.asSequence().flatMap { bands[it][keys[it]].orEmpty().asSequence() }
+                .firstOrNull { checkCancelled(); signature.resembles(it.second) }
+            if (match != null && finding.category != Category.KEEPER)
+                findings[entry.observationKey] = Finding(entry, Category.SIMILAR_IMAGE, SafetyLevel.REVIEW,
+                    "Уменьшенные изображения похожи. Сравните с «${match.first.name}» вручную.", similarTo = match.first.id)
+            for (index in keys.indices) bands[index].getOrPut(keys[index]) { mutableListOf() }.add(entry to signature)
+        }
+    }
+}

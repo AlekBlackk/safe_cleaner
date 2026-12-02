@@ -1,0 +1,172 @@
+package ru.safeclean.core
+
+import org.junit.Assert.*
+import org.junit.Test
+import java.util.concurrent.CancellationException
+
+class AnalysisTest {
+    private val tree = AccessScope(SourceKind.SAF, "tree")
+    private val now = 200L * 86_400_000
+    private fun entry(path: String, mime: String? = "text/plain", size: Long? = 10) = InventoryEntry(
+        ObjectId(SourceKind.SAF, path), tree, listOf(ObjectId(SourceKind.SAF, "root")),
+        path.substringAfterLast('/'), mime, size, 1, false, path.substringBeforeLast('/', ""), null,
+        "local:primary:$path",
+    )
+
+    private class SyntheticReader : AnalysisReader {
+        val content = mutableMapOf<ObjectId, String>()
+        val backing = mutableMapOf<ObjectId, BackingFile>()
+        val images = mutableMapOf<ObjectId, ImageSignature>()
+        val parsed = mutableSetOf<ObjectId>()
+        val removed = mutableSetOf<String>()
+        val hashed = mutableListOf<ObjectId>()
+        override fun digest(entry: InventoryEntry): String? {
+            hashed += entry.id
+            return content[entry.id]
+        }
+        override fun independentPair(candidate: InventoryEntry, keeper: InventoryEntry): FilePair? {
+            return FilePair(backing[candidate.id] ?: return null, backing[keeper.id] ?: return null)
+        }
+        override fun image(entry: InventoryEntry) = images[entry.id]
+        override fun validApk(entry: InventoryEntry) = entry.id in parsed
+        override fun removedOwner(packageName: String) = packageName in removed
+    }
+    private val reader = SyntheticReader()
+    private fun analyze(entries: List<InventoryEntry>, excluded: List<Exclusion> = emptyList(),
+                        skips: List<InventorySkip> = emptyList(), cancelled: Boolean = false) =
+        FileAnalyzer(reader).analyze(InventoryResult(entries, skips, cancelled), excluded,
+            AnalysisRules(), now, {}).findings
+
+    @Test fun exactCopiesRequireHashAndPhysicalIndependenceAndAlwaysProtectAnAnchor() {
+        val files = listOf("a/file", "b/file", "c/file", "d/file", "e/file").map { entry(it) }
+        files.forEachIndexed { index, file ->
+            reader.content[file.id] = if (index == 4) "different" else "same"
+            reader.backing[file.id] = listOf(BackingFile(5, 1), BackingFile(5, 2), BackingFile(5, 1),
+                BackingFile(6, 2), BackingFile(5, 5))[index]
+        }
+        val singleSize = entry("a/unique", size = 20)
+        val results = analyze(files + singleSize)
+        assertEquals(listOf(Category.KEEPER, Category.EXACT_COPY, Category.PROTECTED, Category.PROTECTED,
+            Category.UNKNOWN, Category.UNKNOWN), results.map { it.category })
+        val evidence = results[1].duplicate!!
+        assertEquals(files.first(), evidence.keeper)
+        assertEquals("same", evidence.sha256)
+        assertEquals(BackingFile(5, 2), evidence.candidateFile)
+        assertEquals(SafetyLevel.PROTECTED, results.first().level)
+        assertFalse(singleSize.id in reader.hashed)
+    }
+
+    @Test fun differentPathsAndMatchingHashAloneDoNotProveIndependence() {
+        val files = listOf(entry("a/one"), entry("b/one"))
+        files.forEach { reader.content[it.id] = "same" }
+        assertTrue(analyze(files).all { it.duplicate == null && it.level == SafetyLevel.PROTECTED })
+    }
+
+    @Test fun aliasOfASecondProtectedFileCannotBecomeAnActionableCopy() {
+        val files = listOf(entry("Download/a.pdf"), entry("Download/b.pdf"), entry("Download/media.txt"))
+        files.forEachIndexed { index, file ->
+            reader.content[file.id] = "same"
+            reader.backing[file.id] = BackingFile(7, if (index == 0) 10 else 11)
+        }
+        assertTrue(analyze(files).all { it.level == SafetyLevel.PROTECTED })
+    }
+
+    @Test fun excludedAncestorIsHonoredInMediaStoreWithoutSafTreeAndUsesPathBoundaries() {
+        val inside = entry("Download/Secret/one").copy(id = ObjectId(SourceKind.MEDIA_STORE, "media/21"))
+        val adjacent = entry("Download/Secrets/two")
+        val excluded = Exclusion(ObjectId(SourceKind.SAF, "unmounted"), "local:primary:Download/Secret", true)
+        val files = analyze(listOf(inside, adjacent), listOf(excluded))
+        assertEquals(Category.PROTECTED, files.first().category)
+        assertEquals(Category.DOWNLOAD, files.last().category)
+        val volume = excluded.copy(canonicalKey = "local:primary:")
+        assertTrue(analyze(listOf(inside, adjacent), listOf(volume)).all { it.category == Category.PROTECTED })
+    }
+
+    @Test fun ancestorThroughAnotherSafGrantAndExplicitProtectionBeatDuplicateAndVisualRules() {
+        val one = entry("Download/a", "image/png")
+        val two = entry("Download/b", "image/png")
+        val opaqueParent = entry("folder").copy(canonicalKey = "content://provider/document/folder", isDirectory = true)
+        val alias = two.copy(id = ObjectId(SourceKind.SAF, "tree-2/b"), ancestors = listOf(opaqueParent.id))
+        listOf(one, two).forEachIndexed { i, file ->
+            reader.content[file.id] = "same"
+            reader.backing[file.id] = BackingFile(1, i + 1L)
+            reader.images[file.id] = ImageSignature(0, 0, 0, 0)
+        }
+        val protected = Exclusion(opaqueParent.id, opaqueParent.canonicalKey, true)
+        val results = analyze(listOf(one, two, alias, opaqueParent), listOf(protected))
+        assertEquals(two, results.first().duplicate!!.keeper)
+        assertEquals(Category.PROTECTED, results[1].category)
+    }
+
+    @Test fun imageCollisionOnlyRequestsManualComparisonAndNeverGetsDuplicateEvidence() {
+        val first = entry("Pictures/a", "image/png", 5)
+        val second = entry("Pictures/b", "image/jpeg", 7)
+        val different = entry("Pictures/c", "image/jpeg", 11)
+        reader.images[first.id] = ImageSignature(12345, 80, 20, 45)
+        reader.images[second.id] = ImageSignature(12347, 82, 22, 46)
+        reader.images[different.id] = ImageSignature(12345, 80, 255, 45)
+        val result = analyze(listOf(first, second, different))
+        assertEquals(Category.SIMILAR_IMAGE, result[1].category)
+        assertEquals(SafetyLevel.REVIEW, result[1].level)
+        assertEquals(first.id, result[1].similarTo)
+        assertNull(result[1].duplicate)
+        assertNull(result[2].similarTo)
+    }
+
+    @Test fun incompleteOrCancelledDirectoryListingCannotProveEmptyAndUnknownLargeFilesStayProtected() {
+        val dir = entry("Download/empty").copy(isDirectory = true)
+        val unknown = entry("Download/big", "application/octet-stream", 400_000_000L)
+        assertEquals(Category.EMPTY_DIRECTORY, analyze(listOf(dir)).single().category)
+        val skip = InventorySkip(tree, "lost-child", SkipReason.READ_FAILURE)
+        assertEquals(Category.UNKNOWN, analyze(listOf(dir), skips = listOf(skip)).single().category)
+        assertEquals(Category.UNKNOWN, analyze(listOf(dir), cancelled = true).single().category)
+        assertEquals(SafetyLevel.PROTECTED, analyze(listOf(unknown)).single().level)
+    }
+
+    @Test fun apkNameAndPackageNameAreInsufficientAndSystemDataAlwaysWins() {
+        val bad = entry("Download/fake.apk", "application/octet-stream")
+        val good = entry("Download/real.apk", "application/vnd.android.package-archive")
+        reader.parsed += good.id
+        val hidden = entry("Download/com.vendor", "application/octet-stream").copy(ownerPackage = "vendor.app")
+        val removed = hidden.copy(id = ObjectId(SourceKind.MEDIA_STORE, "media/4"),
+            canonicalKey = "local:primary:Download/left", ownerPackage = "vendor.removed")
+        reader.removed += "vendor.removed"
+        val protected = good.copy(id = ObjectId(SourceKind.SAF, "another"), canonicalKey = "local:primary:Android/data/another")
+        val result = analyze(listOf(bad, good, hidden, removed, protected))
+        assertEquals(listOf(Category.UNKNOWN, Category.OLD_APK, Category.UNKNOWN,
+            Category.PACKAGE_REMNANT, Category.PROTECTED), result.map { it.category })
+    }
+
+    @Test fun cacheRequiresOwnedSourceAndDownloadsAndLargeFilesAreManual() {
+        val fake = entry("Download/cache.png", "image/png", 400_000_000L)
+        val actual = fake.copy(id = ObjectId(SourceKind.PREVIEW_CACHE, "private"), canonicalKey = "private")
+        val large = entry("Movies/long.mp4", "video/mp4", 400_000_000L)
+        val results = analyze(listOf(fake, actual, large))
+        assertEquals(listOf(Category.DOWNLOAD, Category.PREVIEW_CACHE, Category.LARGE), results.map { it.category })
+        assertEquals(listOf(SafetyLevel.REVIEW, SafetyLevel.SAFE, SafetyLevel.REVIEW), results.map { it.level })
+    }
+
+    @Test fun streamingHashChecksLengthAndCanStopBetweenReads() {
+        val bytes = "abc".toByteArray()
+        assertEquals("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+            streamSha256(bytes.inputStream(), 3) {})
+        assertNull(streamSha256(bytes.inputStream(), 2) {})
+        assertNull(streamSha256(bytes.inputStream(), 4) {})
+        var calls = 0
+        assertThrows(CancellationException::class.java) {
+            streamSha256(ByteArray(512_000).inputStream(), 512_000) {
+                if (++calls == 3) throw CancellationException()
+            }
+        }
+    }
+
+    @Test fun documentsSecretsAndSettingsStayProtectedEvenWhenOldLargeOrDuplicated() {
+        val paths = listOf("Download/contract.pdf", "Download/vault.kdbx", "Documents/letter.txt", "keys/note")
+        val files = paths.map { entry(it, "text/plain", 400_000_000L) }
+        files.forEachIndexed { index, file ->
+            reader.content[file.id] = "same"
+            reader.backing[file.id] = BackingFile(5, index + 1L)
+        }
+        assertTrue(analyze(files).all { it.category == Category.PROTECTED && it.duplicate == null })
+    }
+}

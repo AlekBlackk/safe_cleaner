@@ -1,5 +1,7 @@
 package ru.safeclean.ui.screens
 
+import android.content.Intent
+import android.provider.Settings
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -10,15 +12,22 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import ru.safeclean.core.SkipReason
+import ru.safeclean.core.SafetyLevel
+import ru.safeclean.core.InventoryEntry
 import ru.safeclean.storage.SourceSelection
 import ru.safeclean.ui.components.formatBytes
 
 @Composable
 internal fun InventoryScreen(model: InventoryViewModel, back: () -> Unit) {
     val state by model.state.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    var showApps by remember { mutableStateOf(false) }
+    var preview by remember { mutableStateOf<InventoryEntry?>(null) }
+    preview?.let { ImagePreview(it) { preview = null } }
     val chooseTree = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) {
         if (it != null) model.addTree(it)
     }
@@ -60,8 +69,7 @@ internal fun InventoryScreen(model: InventoryViewModel, back: () -> Unit) {
                         Text("Найдено объектов: ${state.count}")
                         OutlinedButton(onClick = model::cancel) { Text("Остановить") }
                     } else {
-                        Button(onClick = model::scan, modifier = Modifier.fillMaxWidth(),
-                            enabled = state.trees.isNotEmpty() || state.mediaEnabled) { Text("Сканировать") }
+                        Button(onClick = model::scan, modifier = Modifier.fillMaxWidth()) { Text("Сканировать") }
                     }
                 }
                 state.result?.let { result ->
@@ -83,11 +91,45 @@ internal fun InventoryScreen(model: InventoryViewModel, back: () -> Unit) {
                         }
                         Text("$reason · ${android.net.Uri.decode(skip.uri)}")
                     }
+                    val findings = state.analysis?.findings.orEmpty().associateBy { it.entry.observationKey }
                     items(result.uniqueEntries) { entry ->
                         Column {
                             Text(entry.name, style = MaterialTheme.typography.titleMedium)
                             Text(if (entry.isDirectory) "Папка" else entry.sizeBytes?.let { formatBytes(it) } ?: "Размер неизвестен",
                                 style = MaterialTheme.typography.bodyMedium)
+                            findings[entry.observationKey]?.let { finding ->
+                                val level = when (finding.level) {
+                                    SafetyLevel.SAFE -> "Безопасно"
+                                    SafetyLevel.REVIEW -> "Проверить вручную"
+                                    SafetyLevel.PROTECTED -> "Защищено"
+                                }
+                                Text("$level · ${finding.explanation}", style = MaterialTheme.typography.bodySmall)
+                                if (entry.mimeType?.startsWith("image/") == true)
+                                    TextButton(onClick = { preview = entry }) { Text("Посмотреть изображение") }
+                                TextButton(onClick = { model.protect(entry) }) { Text("Добавить в исключения") }
+                            }
+                        }
+                    }
+                }
+                state.apps?.let { report ->
+                    item {
+                        Text("Приложения", style = MaterialTheme.typography.titleLarge)
+                        Text("Видимых Android пакетов: ${report.apps.size}")
+                        if (!report.usageAccess) {
+                            Text("Для размеров других приложений и даты использования нужен доступ к статистике.")
+                            val intent = Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)
+                            if (intent.resolveActivity(context.packageManager) != null)
+                                TextButton(onClick = { context.startActivity(intent) }) { Text("Открыть доступ к статистике") }
+                        }
+                        TextButton(onClick = { showApps = !showApps }) { Text(if (showApps) "Свернуть" else "Показать приложения") }
+                    }
+                    if (showApps) items(report.apps) { info ->
+                        Column {
+                            Text(info.label, style = MaterialTheme.typography.titleMedium)
+                            info.sizeBytes?.let { Text("Размер: ${formatBytes(it)}") }
+                            info.cacheBytes?.let { Text("Кэш: ${formatBytes(it)}") }
+                            info.lastUsedMillis?.let { Text("Последнее использование: ${java.text.DateFormat.getDateInstance().format(java.util.Date(it))}") }
+                            if (info.unused) Text("Давно не использовалось")
                         }
                     }
                 }

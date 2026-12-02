@@ -41,6 +41,9 @@ class InventoryScanner(context: Context) {
                 when (scope.kind) {
                     SourceKind.SAF -> reader.documents(collect)
                     SourceKind.MEDIA_STORE -> reader.media(collect)
+                    SourceKind.PREVIEW_CACHE -> readInventoryPart(scope, scope.uri, skips, signal::throwIfCanceled) {
+                        LocalPreviews(app).scan(signal, collect)
+                    }
                 }
             }
         } catch (cancelled: OperationCanceledException) {
@@ -108,6 +111,7 @@ class InventoryScanner(context: Context) {
             val limited = app.checkSelfPermission(permission) != PackageManager.PERMISSION_GRANTED
             val columns = mutableListOf(Media._ID, Media.DISPLAY_NAME, Media.MIME_TYPE, Media.SIZE, Media.DATE_MODIFIED)
             if (Build.VERSION.SDK_INT >= 29) columns.addAll(listOf(Media.VOLUME_NAME, Media.RELATIVE_PATH))
+            if (Build.VERSION.SDK_INT >= 30) columns.add(Media.OWNER_PACKAGE_NAME)
             read(collection) {
                 query(collection, columns.toTypedArray()) { rows ->
                     while (rows.moveToNext()) {
@@ -125,7 +129,8 @@ class InventoryScanner(context: Context) {
                         else null
                         collect(InventoryEntry(ObjectId(SourceKind.MEDIA_STORE, uri.toString()), scope,
                             emptyList(), name ?: id.toString(), rows.text(2), rows.number(3),
-                            rows.number(4)?.times(1000), false, path, null, key))
+                            rows.number(4)?.times(1000), false, path, null, key,
+                            if (Build.VERSION.SDK_INT >= 30) rows.text(7) else null))
                     }
                     if (limited) skips += InventorySkip(scope, scope.uri, SkipReason.ACCESS_DENIED)
                 }
