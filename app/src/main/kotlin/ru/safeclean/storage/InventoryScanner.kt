@@ -13,7 +13,6 @@ import android.provider.DocumentsContract
 import android.provider.DocumentsContract.Document as Doc
 import android.provider.MediaStore.MediaColumns as Media
 import ru.safeclean.core.*
-import java.io.FileNotFoundException
 import java.io.IOException
 import java.util.Locale
 
@@ -29,9 +28,11 @@ class InventoryScanner(context: Context) {
     ): InventoryResult {
         val entries = mutableListOf<InventoryEntry>()
         val skips = mutableListOf<InventorySkip>()
+        val observed = HashSet<String>()
         val collect: (InventoryEntry) -> Unit = {
             entries.add(it)
-            if (entries.size == 1 || entries.size % 32 == 0) onProgress(entries.size)
+            if (observed.add(it.observationKey) && (observed.size == 1 || observed.size % 32 == 0))
+                onProgress(observed.size)
         }
         try {
             for (scope in scopes.distinct()) {
@@ -59,7 +60,12 @@ class InventoryScanner(context: Context) {
                     val uri = Uri.parse(id.uri)
                     read(uri) {
                         query(uri, documentColumns) { row ->
-                            if (!row.moveToFirst()) throw FileNotFoundException()
+                            val incomplete = row.incomplete()
+                            val hasRow = row.moveToFirst()
+                            documentMetadataSkip(incomplete, hasRow)?.let {
+                                skips += InventorySkip(scope, id.uri, it)
+                            }
+                            if (!hasRow) return@query null
                             val rawId = row.getString(0)
                             val local = if (tree.authority == EXTERNAL_DOCUMENTS && ':' in rawId) rawId else null
                             val mime = row.text(2)
@@ -79,8 +85,7 @@ class InventoryScanner(context: Context) {
                                 signal.throwIfCanceled()
                                 emit(documentId(tree, rows.getString(0)))
                             }
-                            if (rows.extras.getBoolean(DocumentsContract.EXTRA_LOADING) ||
-                                rows.extras.getString(DocumentsContract.EXTRA_ERROR) != null)
+                            if (rows.incomplete())
                                 skips += InventorySkip(scope, parent.uri, SkipReason.INCOMPLETE)
                         }
                     }
@@ -143,6 +148,8 @@ class InventoryScanner(context: Context) {
             Doc.COLUMN_SIZE, Doc.COLUMN_LAST_MODIFIED, Doc.COLUMN_FLAGS)
         fun localKey(path: String) = "local:" + path.substringBefore(':').lowercase(Locale.ROOT) + ":" + path.substringAfter(':')
         fun Cursor.text(index: Int): String? = if (isNull(index)) null else getString(index)
+        fun Cursor.incomplete() = extras.getBoolean(DocumentsContract.EXTRA_LOADING) ||
+            extras.getString(DocumentsContract.EXTRA_ERROR) != null
         fun Cursor.number(index: Int): Long? = if (isNull(index)) null else getLong(index).takeIf { it >= 0 }
     }
 }

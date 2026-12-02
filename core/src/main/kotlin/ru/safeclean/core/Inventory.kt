@@ -19,15 +19,25 @@ data class InventoryEntry(
     val relativePath: String?,
     val documentFlags: Int?,
     val canonicalKey: String?,
-)
+) {
+    val observationKey: String get() = canonicalKey ?: "${id.kind}:${id.uri}"
+}
 
 enum class SkipReason { ACCESS_DENIED, DISAPPEARED, READ_FAILURE, INCOMPLETE }
+
+fun documentMetadataSkip(incomplete: Boolean, hasRow: Boolean): SkipReason? = when {
+    incomplete -> SkipReason.INCOMPLETE
+    !hasRow -> SkipReason.DISAPPEARED
+    else -> null
+}
 data class InventorySkip(val scope: AccessScope, val uri: String, val reason: SkipReason)
 data class InventoryResult(
     val entries: List<InventoryEntry>,
     val skips: List<InventorySkip>,
     val cancelled: Boolean,
-)
+) {
+    val uniqueEntries: List<InventoryEntry> = entries.distinctBy { it.observationKey }
+}
 
 /** Providers may fail after returning some rows. Attribute the failure to its own subtree. */
 fun <T> readInventoryPart(

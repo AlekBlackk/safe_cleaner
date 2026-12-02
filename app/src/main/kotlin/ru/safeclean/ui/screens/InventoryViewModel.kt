@@ -6,6 +6,8 @@ import android.os.CancellationSignal
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.asExecutor
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
@@ -14,6 +16,7 @@ import kotlinx.coroutines.withContext
 import ru.safeclean.core.InventoryResult
 import ru.safeclean.storage.InventoryScanner
 import ru.safeclean.storage.SourceSelection
+import java.io.IOException
 
 internal data class InventoryState(
     val trees: List<String>, val mediaEnabled: Boolean, val fullMediaAccess: Boolean,
@@ -60,13 +63,24 @@ internal class InventoryViewModel(application: Application) : AndroidViewModel(a
                 val result = withContext(Dispatchers.IO) {
                     scanner.scan(scopes, cancellation) { count -> current.update { it.copy(count = count) } }
                 }
-                current.update { it.copy(running = false, count = result.entries.size, result = result) }
+                current.update { it.copy(count = result.uniqueEntries.size, result = result) }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: IOException) {
+                current.update { it.copy(error = "Не удалось завершить чтение. Повторите сканирование.") }
+            } catch (_: RuntimeException) {
+                current.update { it.copy(error = "Сканирование прервано. Проверьте доступ к источникам и повторите.") }
             } finally {
                 signal = null
+                current.update { it.copy(running = false) }
             }
         }
     }
 
-    fun cancel() { signal?.cancel() }
+    fun cancel() {
+        val active = signal ?: return
+        // A remote provider can block cancel() even after the ViewModel's scope is cleared.
+        Dispatchers.IO.asExecutor().execute(active::cancel)
+    }
     override fun onCleared() { cancel() }
 }

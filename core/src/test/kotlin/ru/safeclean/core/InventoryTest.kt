@@ -25,6 +25,22 @@ class InventoryTest {
         assertEquals(IdentityRelation.INDEPENDENT, identityRelation(document, unknown, file, BackingFile(5, 71)))
     }
 
+    @Test fun partialMetadataCannotProveDisappearance() {
+        assertEquals(SkipReason.INCOMPLETE, documentMetadataSkip(incomplete = true, hasRow = false))
+        assertEquals(SkipReason.INCOMPLETE, documentMetadataSkip(incomplete = true, hasRow = true))
+        assertEquals(SkipReason.DISAPPEARED, documentMetadataSkip(incomplete = false, hasRow = false))
+        assertNull(documentMetadataSkip(incomplete = false, hasRow = true))
+    }
+
+    @Test fun twoLocatorsProduceOneDisplayedObjectAndBothRemainAvailable() {
+        val saf = entry("a").copy(canonicalKey = "local:primary:Pictures/a")
+        val media = saf.copy(id = ObjectId(SourceKind.MEDIA_STORE, "media/19"))
+        val other = entry("a second file").copy(name = "a")
+        val result = InventoryResult(listOf(saf, media, other), emptyList(), false)
+        assertEquals(listOf(saf, other), result.uniqueEntries)
+        assertEquals(listOf(saf, media, other), result.entries)
+    }
+
     @Test fun revokedRootProducesOnlyItsAccessError() {
         val skips = mutableListOf<InventorySkip>()
         val seen = mutableListOf<InventoryEntry>()

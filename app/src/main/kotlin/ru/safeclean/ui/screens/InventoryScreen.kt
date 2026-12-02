@@ -72,7 +72,7 @@ internal fun InventoryScreen(model: InventoryViewModel, back: () -> Unit) {
                             else -> "Проверка завершена"
                         }
                         Text(title, style = MaterialTheme.typography.titleLarge)
-                        Text("Объектов: ${result.entries.size} · Пропусков: ${result.skips.size}")
+                        Text("Объектов: ${result.uniqueEntries.size} · Пропусков: ${result.skips.size}")
                     }
                     items(result.skips) { skip ->
                         val reason = when (skip.reason) {
@@ -83,7 +83,7 @@ internal fun InventoryScreen(model: InventoryViewModel, back: () -> Unit) {
                         }
                         Text("$reason · ${android.net.Uri.decode(skip.uri)}")
                     }
-                    items(result.entries) { entry ->
+                    items(result.uniqueEntries) { entry ->
                         Column {
                             Text(entry.name, style = MaterialTheme.typography.titleMedium)
                             Text(if (entry.isDirectory) "Папка" else entry.sizeBytes?.let { formatBytes(it) } ?: "Размер неизвестен",
