@@ -1,20 +1,19 @@
 package ru.safeclean.storage
 
 import android.app.PendingIntent
-import android.Manifest
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.CancellationSignal
 import android.os.Process
-import android.os.Build
 import org.json.JSONException
 import ru.safeclean.core.*
 import ru.safeclean.persistence.SafeCleanDatabase
 import ru.safeclean.persistence.SafeCleanDatabase.Action
 import ru.safeclean.persistence.ScanPolicy
 import java.io.IOException
+import java.util.concurrent.atomic.AtomicBoolean
 
 internal enum class CleanupKind { TRASH, CLEAR_PREVIEW, RESTORE }
 
@@ -41,8 +40,10 @@ internal class CleanupOperations(private val app: Context) {
     private val inventory = InventoryScanner(app)
     private val media = MediaTrash(app)
 
-    fun originalMediaAccess(): Boolean = Build.VERSION.SDK_INT >= 30 &&
-        app.checkSelfPermission(Manifest.permission.ACCESS_MEDIA_LOCATION) == PackageManager.PERMISSION_GRANTED
+    fun reserveSession() = session.compareAndSet(false, true)
+    fun releaseSession() { session.set(false) }
+
+    fun originalMediaAccess() = sources.originalMediaAccess()
 
     fun kind(finding: Finding): CleanupKind? {
         val entry = finding.entry
@@ -180,7 +181,6 @@ internal class CleanupOperations(private val app: Context) {
             if (reader.contentSnapshot(entry) != expected) return CleanupOutcome.CHANGED
             expected.stamp
         }
-        begin(action, evidence)
         return policy.withExclusions { exclusions ->
             if (duplicate != null) {
                 validateCopy(item.finding, item.observations, exclusions, pair)?.let { return@withExclusions it }
@@ -198,7 +198,11 @@ internal class CleanupOperations(private val app: Context) {
             when (kind) {
                 CleanupKind.TRASH -> mutateMedia(action, uri, requireNotNull(evidence), true, reader)
                 CleanupKind.CLEAR_PREVIEW -> LocalPreviews(app).deleteCurrent(entry) {
-                    reader.sameCurrentFile(entry, candidateStamp)
+                    if (!reader.sameCurrentFile(entry, candidateStamp)) false
+                    else {
+                        begin(action, null)
+                        true
+                    }
                 }
                 CleanupKind.RESTORE -> error("Restore has a separate validation path")
             }
@@ -209,13 +213,15 @@ internal class CleanupOperations(private val app: Context) {
         target: CleanupTarget, uri: Uri, evidence: MediaEvidence, reader: AndroidAnalysisReader,
     ): CleanupOutcome? {
         val action = target.action
-        val row = media.row(uri)?.takeIf { it.trashed && it.sameItem(evidence.row) } ?: return CleanupOutcome.CHANGED
+        val row = media.row(uri)?.takeIf {
+            it.trashed && it.sameItem(evidence.row) && it.modified == evidence.row.modified &&
+                it.modifiedMillis == evidence.row.modifiedMillis
+        } ?: return CleanupOutcome.CHANGED
         val entry = mediaEntry(uri, row)
         val snapshot = reader.contentSnapshot(entry)
         if (media.row(uri) != row || snapshot?.sha256 != evidence.sha)
             return CleanupOutcome.CHANGED
         val current = evidence.copy(row = row)
-        begin(action, current)
         return policy.withExclusions { exclusions ->
             if (!hasWrite(uri) || !originalMediaAccess()) return@withExclusions CleanupOutcome.DENIED
             if (ProtectionIndex(listOf(entry), exclusions).reason(entry) != null)
@@ -230,6 +236,7 @@ internal class CleanupOperations(private val app: Context) {
     private fun mutateMedia(
         action: Action, uri: Uri, evidence: MediaEvidence, trashed: Boolean, reader: AndroidAnalysisReader,
     ): CleanupOutcome? {
+        begin(action, evidence)
         if (!media.setTrashed(uri, evidence.row, trashed)) return CleanupOutcome.UNCERTAIN
         val after = verifiedMedia(uri, evidence, trashed, reader) ?: return CleanupOutcome.UNCERTAIN
         finish(action, CleanupOutcome.SUCCESS, MediaEvidence(after, evidence.sha).encode(), after.expiry)
@@ -295,7 +302,7 @@ internal class CleanupOperations(private val app: Context) {
                 providerRead { verifiedMedia(Uri.parse(action.uri), evidence, action.kind == CleanupKind.TRASH.name,
                     originalReader()) } else null
             val next = recoverCleanup(outcome, after != null)
-            if (next == CleanupOutcome.SUCCESS) {
+            if (next == CleanupOutcome.STATE_OBSERVED) {
                 finish(action, next, MediaEvidence(requireNotNull(after), requireNotNull(evidence).sha).encode(), after.expiry)
             } else if (next != outcome) {
                 finish(action, next, action.evidence)
@@ -315,5 +322,10 @@ internal class CleanupOperations(private val app: Context) {
         null
     } catch (_: RuntimeException) {
         null
+    }
+
+    private companion object {
+        // A second Activity can open the same Room journal while Android's permission UI is visible.
+        val session = AtomicBoolean()
     }
 }

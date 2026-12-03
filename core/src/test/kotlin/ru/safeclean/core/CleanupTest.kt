@@ -15,9 +15,9 @@ class CleanupTest {
 
     @Test fun onlyExplicitSelectionsEnterPlanAndKeeperCannotBeSelected() {
         val keeperFinding = Finding(keeper, Category.KEEPER, SafetyLevel.PROTECTED, "")
-        assertEquals(emptyList<Finding>(), selectedCopies(listOf(finding, keeperFinding), emptySet()))
-        assertEquals(listOf(finding), selectedCopies(listOf(finding, keeperFinding), setOf(first.id)))
-        assertTrue(selectedCopies(listOf(finding, keeperFinding), setOf(first.id, keeper.id)).isEmpty())
+        assertEquals(emptyList<Finding>(), selectedForCleanup(listOf(finding, keeperFinding), emptySet()))
+        assertEquals(listOf(finding), selectedForCleanup(listOf(finding, keeperFinding), setOf(first.id)))
+        assertTrue(selectedForCleanup(listOf(finding, keeperFinding), setOf(first.id, keeper.id)).isEmpty())
     }
 
     @Test fun newExclusionsAndMissingOrReplacedCopyPreventMutation() {
@@ -29,11 +29,11 @@ class CleanupTest {
         assertNull(validateCopy(finding, listOf(first, keeper), emptyList(), pair))
     }
 
-    @Test fun interruptionsNeverReplayActionsAndOnlyVerifiedStateConfirmsSuccess() {
+    @Test fun interruptionsNeverReplayActionsOrCreditExternalChangesAsAppSuccess() {
         assertEquals(CleanupOutcome.CANCELLED, recoverCleanup(CleanupOutcome.WAITING, false))
         assertEquals(CleanupOutcome.UNCERTAIN, recoverCleanup(CleanupOutcome.APPLYING, false))
-        assertEquals(CleanupOutcome.SUCCESS, recoverCleanup(CleanupOutcome.APPLYING, true))
-        assertEquals(CleanupOutcome.SUCCESS, recoverCleanup(CleanupOutcome.UNCERTAIN, true))
+        assertEquals(CleanupOutcome.STATE_OBSERVED, recoverCleanup(CleanupOutcome.APPLYING, true))
+        assertEquals(CleanupOutcome.STATE_OBSERVED, recoverCleanup(CleanupOutcome.UNCERTAIN, true))
         assertEquals(CleanupOutcome.DENIED, recoverCleanup(CleanupOutcome.DENIED, true))
     }
 

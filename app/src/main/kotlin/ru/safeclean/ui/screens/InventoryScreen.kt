@@ -9,11 +9,13 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import ru.safeclean.core.SkipReason
@@ -142,10 +144,16 @@ internal fun InventoryScreen(
                                 TextButton(onClick = { model.protect(entry) }, enabled = canChange) { Text("Добавить в исключения") }
                                 if (finding.category == Category.EXACT_COPY || finding.category in manualCleanupCategories) {
                                     val operation = model.availableOperation(finding)
-                                    if (operation != null) Row(verticalAlignment = Alignment.CenterVertically) {
+                                    if (operation != null) {
                                         val checked = entry.id in cleanup.selected
-                                        Checkbox(checked, onCheckedChange = { model.select(entry.id, it) }, enabled = canChange)
-                                        Text(operation.label())
+                                        Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                                            .toggleable(checked, enabled = canChange, role = Role.Checkbox,
+                                                onValueChange = { model.select(entry.id, it) }),
+                                            verticalAlignment = Alignment.CenterVertically) {
+                                            Checkbox(checked, onCheckedChange = null, enabled = canChange,
+                                                modifier = Modifier.padding(horizontal = 12.dp))
+                                            Text(operation.label())
+                                        }
                                     } else Text(if (entry.id.kind == SourceKind.SAF)
                                         "Файл доступен для просмотра. Провайдер папки не гарантирует удаление проверенного объекта."
                                     else if (entry.id.kind == SourceKind.MEDIA_STORE && Build.VERSION.SDK_INT >= 30 && !originalMediaAccess)

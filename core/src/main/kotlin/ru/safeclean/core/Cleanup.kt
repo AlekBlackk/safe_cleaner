@@ -1,23 +1,25 @@
 package ru.safeclean.core
 
 enum class CleanupOutcome {
-    WAITING, APPLYING, SUCCESS, CANCELLED, DENIED, PROTECTED, CHANGED, CONFLICT, UNAVAILABLE, UNCERTAIN
+    WAITING, APPLYING, SUCCESS, CANCELLED, DENIED, PROTECTED, CHANGED, CONFLICT, UNAVAILABLE,
+    UNCERTAIN, STATE_OBSERVED
 }
 
-fun selectedCopies(findings: List<Finding>, selected: Set<ObjectId>): List<Finding> =
-    findings.filter { finding ->
-        val keeper = finding.duplicate?.keeper
-        finding.entry.id in selected && finding.category == Category.EXACT_COPY &&
-            finding.level != SafetyLevel.PROTECTED && !finding.entry.isDirectory &&
-            keeper != null && findings.none { it.entry.id in selected && it.entry.observationKey == keeper.observationKey }
+fun selectedForCleanup(findings: List<Finding>, selected: Set<ObjectId>): List<Finding> {
+    val selectedFindings = findings.filter { it.entry.id in selected }
+    val selectedKeys = selectedFindings.mapTo(mutableSetOf()) { it.entry.observationKey }
+    val keeperKeys = findings.mapNotNullTo(mutableSetOf()) { it.duplicate?.keeper?.observationKey }
+    return selectedFindings.filter { finding ->
+        if (finding.level == SafetyLevel.PROTECTED || finding.entry.isDirectory ||
+            finding.entry.observationKey in keeperKeys) return@filter false
+        if (finding.category == Category.EXACT_COPY) {
+            val keeper = finding.duplicate?.keeper ?: return@filter false
+            keeper.id !in selected && keeper.observationKey !in selectedKeys
+        } else {
+            finding.category in manualCleanupCategories && finding.cleanupSnapshot != null
+        }
     }
-
-fun selectedForCleanup(findings: List<Finding>, selected: Set<ObjectId>): List<Finding> =
-    selectedCopies(findings, selected) + findings.filter {
-        it.entry.id in selected && it.level != SafetyLevel.PROTECTED && !it.entry.isDirectory &&
-            it.category in manualCleanupCategories && it.cleanupSnapshot != null &&
-            findings.none { candidate -> candidate.duplicate?.keeper?.observationKey == it.entry.observationKey }
-    }
+}
 
 val manualCleanupCategories = setOf(Category.PREVIEW_CACHE, Category.DOWNLOAD, Category.OLD_APK,
     Category.LARGE, Category.PACKAGE_REMNANT)
@@ -38,6 +40,6 @@ fun matchesCopy(evidence: DuplicateEvidence, currentPair: FilePair?): Boolean =
 fun recoverCleanup(status: CleanupOutcome, verified: Boolean): CleanupOutcome = when (status) {
     CleanupOutcome.WAITING -> CleanupOutcome.CANCELLED
     CleanupOutcome.APPLYING, CleanupOutcome.UNCERTAIN ->
-        if (verified) CleanupOutcome.SUCCESS else CleanupOutcome.UNCERTAIN
+        if (verified) CleanupOutcome.STATE_OBSERVED else CleanupOutcome.UNCERTAIN
     else -> status
 }

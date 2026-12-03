@@ -39,7 +39,7 @@ internal data class InventoryState(
 
 internal data class CleanupState(
     val selected: Set<ObjectId> = emptySet(),
-    val busy: Boolean = true,
+    val busy: Boolean = false,
     val history: List<Action> = emptyList(),
     val recent: List<Action> = emptyList(),
     val authorization: IntentSenderRequest? = null,
@@ -57,14 +57,16 @@ internal class InventoryViewModel(application: Application) : AndroidViewModel(a
     private val cleanupState = MutableStateFlow(CleanupState())
     val cleanup = cleanupState.asStateFlow()
     private var pending: PendingCleanup? = null
+    private var ownsCleanupSession = false
 
     init { refreshJournal() }
 
     fun refreshJournal() {
-        if (pending != null) return
+        if (cleanupState.value.busy) return
         cleanupState.update { it.copy(busy = true) }
+        ownsCleanupSession = operations.reserveSession()
         runCleanup {
-            withContext(Dispatchers.IO) { operations.reconcile() }
+            if (ownsCleanupSession) withContext(Dispatchers.IO) { operations.reconcile() }
             showHistory(showRecent = false)
         }
     }
@@ -137,7 +139,13 @@ internal class InventoryViewModel(application: Application) : AndroidViewModel(a
         // A remote provider can block cancel() even after the ViewModel's scope is cleared.
         Dispatchers.IO.asExecutor().execute(active::cancel)
     }
-    override fun onCleared() { cancel() }
+    override fun onCleared() {
+        cancel()
+        if (pending != null) {
+            pending = null
+            releaseCleanupSession()
+        }
+    }
 
     fun availableOperation(finding: Finding) = operations.kind(finding)
     fun originalMediaAccess() = operations.originalMediaAccess()
@@ -164,6 +172,11 @@ internal class InventoryViewModel(application: Application) : AndroidViewModel(a
     }
 
     private fun startCleanup(prepare: () -> PendingCleanup) {
+        if (!operations.reserveSession()) {
+            cleanupState.update { it.copy(error = "Другая операция очистки ещё выполняется.") }
+            return
+        }
+        ownsCleanupSession = true
         cleanupState.update { it.copy(busy = true, error = null) }
         runCleanup {
             val prepared = withContext(Dispatchers.IO) { prepare() }
@@ -210,8 +223,18 @@ internal class InventoryViewModel(application: Application) : AndroidViewModel(a
             } catch (_: RuntimeException) {
                 cleanupState.update { it.copy(error = "Не удалось завершить операцию. Проверьте историю после перезапуска.") }
             } finally {
-                if (pending == null) cleanupState.update { it.copy(busy = false) }
+                if (pending == null) {
+                    releaseCleanupSession()
+                    cleanupState.update { it.copy(busy = false) }
+                }
             }
+        }
+    }
+
+    private fun releaseCleanupSession() {
+        if (ownsCleanupSession) {
+            ownsCleanupSession = false
+            operations.releaseSession()
         }
     }
 

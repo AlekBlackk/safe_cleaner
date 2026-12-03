@@ -28,7 +28,8 @@ class ScanAnalysis(context: Context) {
             val policy = ScanPolicy(app)
             val rules = policy.rules()
             val now = System.currentTimeMillis()
-            val reader = AndroidAnalysisReader(app, signal, skips)
+            val reader = AndroidAnalysisReader(app, signal, skips,
+                requireOriginalMedia = SourceSelection(app).originalMediaAccess())
             val analysis = FileAnalyzer(reader).analyze(
                 inventory, policy.exclusions(), rules, now, signal::throwIfCanceled)
             val withSnapshots = analysis.copy(findings = analysis.findings.map { finding ->

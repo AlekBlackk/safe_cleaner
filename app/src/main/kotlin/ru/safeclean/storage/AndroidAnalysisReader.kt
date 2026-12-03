@@ -7,6 +7,7 @@ import android.os.Build
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.os.Bundle
 import android.os.CancellationSignal
 import android.os.ParcelFileDescriptor
 import android.provider.MediaStore
@@ -61,19 +62,19 @@ class AndroidAnalysisReader(
             val media = entry.id.kind == SourceKind.MEDIA_STORE
             val openedUri = if (requireOriginalMedia && media && Build.VERSION.SDK_INT >= 29)
                 MediaStore.setRequireOriginal(uri) else uri
-            val descriptor = app.contentResolver.openFileDescriptor(openedUri, "r", signal)
-                ?: throw IOException("Missing descriptor")
-            if (!requireOriginalMedia || !media || Build.VERSION.SDK_INT < 31) descriptor
-            else {
-                try {
-                    val original = MediaStore.getOriginalMediaFormatFileDescriptor(app, descriptor)
-                    if (original !== descriptor) descriptor.close()
-                    original
-                } catch (failure: Exception) {
-                    descriptor.close()
-                    throw failure
+            if (requireOriginalMedia && media && Build.VERSION.SDK_INT >= 31) {
+                // Request the original up front. Converting a descriptor afterwards can fail for
+                // already-original photos or audio because those formats are never transcoded.
+                val options = Bundle().apply { putBoolean(MediaStore.EXTRA_ACCEPT_ORIGINAL_MEDIA_FORMAT, true) }
+                val asset = app.contentResolver.openTypedAssetFileDescriptor(openedUri, "*/*", options, signal)
+                    ?: throw IOException("Missing original descriptor")
+                asset.use {
+                    if (it.startOffset != 0L || (it.declaredLength >= 0L && it.declaredLength != entry.sizeBytes))
+                        throw IOException("Expected a complete file")
+                    ParcelFileDescriptor.dup(it.fileDescriptor)
                 }
-            }
+            } else app.contentResolver.openFileDescriptor(openedUri, "r", signal)
+                ?: throw IOException("Missing descriptor")
         }
 
     private fun stamp(fd: ParcelFileDescriptor): FileStamp? {

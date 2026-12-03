@@ -45,6 +45,9 @@ class SourceSelection(private val context: Context) {
         it == "android.permission.READ_MEDIA_VISUAL_USER_SELECTED"
     }.all { context.checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED }
 
+    fun originalMediaAccess(): Boolean = Build.VERSION.SDK_INT >= 30 &&
+        context.checkSelfPermission(Manifest.permission.ACCESS_MEDIA_LOCATION) == PackageManager.PERMISSION_GRANTED
+
     companion object {
         fun treeLabel(uri: String): String = DocumentsContract.getTreeDocumentId(Uri.parse(uri))
         fun mediaPermissions(): Array<String> = when {

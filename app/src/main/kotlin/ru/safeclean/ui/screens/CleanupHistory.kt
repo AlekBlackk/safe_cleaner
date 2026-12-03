@@ -11,6 +11,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import ru.safeclean.core.CleanupOutcome
+import ru.safeclean.core.InventoryEntry
 import ru.safeclean.core.SourceKind
 import ru.safeclean.persistence.SafeCleanDatabase.Action
 import ru.safeclean.storage.CleanupItem
@@ -40,8 +41,11 @@ internal fun CleanupConfirmation(items: List<CleanupItem>, onDismiss: () -> Unit
                 Text("Выбрано ${items.size} · ${formatBytes(items.sumOf { it.entry.sizeBytes ?: 0 })}")
                 for (item in items) {
                     Text("${item.entry.name} · ${formatBytes(item.entry.sizeBytes ?: 0)}")
-                    item.entry.relativePath?.takeIf(String::isNotBlank)?.let { Text(it) }
-                    item.finding.duplicate?.keeper?.let { Text("Сохранится «${it.name}»") }
+                    location(item.entry)?.let { Text(it) }
+                    item.finding.duplicate?.keeper?.let { keeper ->
+                        Text("Сохранится «${keeper.name}»")
+                        location(keeper)?.let { Text(it) }
+                    }
                 }
             }
         },
@@ -73,9 +77,11 @@ internal fun CleanupHistory(
         )
     }
     val trash = state.history.filter {
-        it.status == CleanupOutcome.SUCCESS.name && it.kind in setOf(CleanupKind.TRASH.name, CleanupKind.RESTORE.name)
+        it.status in setOf(CleanupOutcome.SUCCESS.name, CleanupOutcome.STATE_OBSERVED.name) &&
+            it.kind in setOf(CleanupKind.TRASH.name, CleanupKind.RESTORE.name)
     }.distinctBy { it.uri }.filter {
-        it.kind == CleanupKind.TRASH.name && (it.expiresMillis ?: Long.MAX_VALUE) > System.currentTimeMillis()
+        it.kind == CleanupKind.TRASH.name && it.status == CleanupOutcome.SUCCESS.name &&
+            (it.expiresMillis ?: Long.MAX_VALUE) > System.currentTimeMillis()
     }
     val rows = if (showTrash) trash else state.history
     Surface(color = MaterialTheme.colorScheme.background) {
@@ -118,6 +124,8 @@ internal fun CleanupHistory(
 private fun date(time: Long) =
     DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT, Locale.forLanguageTag("ru-RU")).format(Date(time))
 
+private fun location(entry: InventoryEntry): String? = entry.relativePath?.trimEnd('/')?.takeIf(String::isNotBlank)
+
 private fun sourceLabel(source: String) = when (SourceKind.valueOf(source)) {
     SourceKind.MEDIA_STORE -> "Медиатека Android"
     SourceKind.SAF -> "Выбранная папка"
@@ -139,4 +147,9 @@ internal fun outcomeLabel(row: Action) = when (CleanupOutcome.valueOf(row.status
     CleanupOutcome.CONFLICT -> "Восстановление пропущено: исходное имя занято или его доступность неизвестна"
     CleanupOutcome.UNAVAILABLE -> "Действие недоступно"
     CleanupOutcome.UNCERTAIN -> "Исход не подтверждён"
+    CleanupOutcome.STATE_OBSERVED -> when (CleanupKind.valueOf(row.kind)) {
+        CleanupKind.TRASH -> "Файл найден в корзине после прерывания"
+        CleanupKind.RESTORE -> "Файл найден в исходной папке после прерывания"
+        CleanupKind.CLEAR_PREVIEW -> "Исход не подтверждён"
+    }
 }
