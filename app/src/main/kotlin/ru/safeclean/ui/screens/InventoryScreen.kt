@@ -2,6 +2,7 @@ package ru.safeclean.ui.screens
 
 import android.net.Uri
 import android.os.Build
+import android.provider.DocumentsContract
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -53,6 +54,14 @@ internal fun InventoryScreen(
     var selectAction by rememberSaveable { mutableStateOf(false) }
     var preview by remember { mutableStateOf<InventoryEntry?>(null) }
     var showSkips by rememberSaveable { mutableStateOf(false) }
+    var acknowledgedOutcome by rememberSaveable { mutableStateOf<Long?>(null) }
+    val outcomeRows = cleanup.recent.filter { it.kind != CleanupKind.RESTORE.name }
+    val outcomeId = outcomeRows.firstOrNull()?.id
+    val showOutcome = !sourcesOnly && !cleanup.busy && outcomeId != null && outcomeId != acknowledgedOutcome
+    val closeOutcome: () -> Unit = {
+        acknowledgedOutcome = outcomeId
+        detailKey = null
+    }
     val findings = remember(state.analysis) { state.analysis?.findings.orEmpty().associateBy { it.entry.observationKey } }
     val detail = remember(result, detailKey) { result?.uniqueEntries?.firstOrNull { it.observationKey == detailKey } }
     val plans = remember(state.analysis, cleanup.selected, originalMediaAccess) {
@@ -102,7 +111,11 @@ internal fun InventoryScreen(
     preview?.let { ImagePreview(it) { preview = null } }
     BackHandler {
         if (!cleanup.busy) {
-            if (detailKey != null) detailKey = null else back()
+            when {
+                showOutcome -> closeOutcome()
+                detailKey != null -> detailKey = null
+                else -> back()
+            }
         }
     }
 
@@ -114,6 +127,21 @@ internal fun InventoryScreen(
 
     if (state.running) {
         ScanStatus(state, model::cancel)
+        return
+    }
+
+    if (showOutcome) {
+        Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
+            Column(Modifier.weight(1f).widthIn(max = 660.dp).fillMaxWidth()
+                .verticalScroll(rememberScrollState()).padding(20.dp)) {
+                CleanupSummary(outcomeRows, openHistory, openTrash, enabled)
+            }
+            Button(onClick = closeOutcome,
+                modifier = Modifier.widthIn(max = 660.dp).fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 10.dp).heightIn(min = 52.dp)) {
+                Text("К результатам")
+            }
+        }
         return
     }
 
@@ -136,7 +164,7 @@ internal fun InventoryScreen(
             if (focusCategory != null && mode == FindingsFilter.ALL && expanded == focusCategory) {
                 val position = orderedCategories.indexOf(focusCategory)
                 if (position >= 0) {
-                    val headingItems = 2 + (if (cleanup.recent.isNotEmpty()) 1 else 0) +
+                    val headingItems = 2 + (if (outcomeRows.isNotEmpty()) 1 else 0) +
                         (if (result?.skips?.isNotEmpty() == true) 1 else 0) +
                         (if (showSkips) result?.skips.orEmpty().size else 0)
                     listState.scrollToItem(headingItems + position)
@@ -183,8 +211,8 @@ internal fun InventoryScreen(
                                 }
                             }
                         }
-                        if (cleanup.recent.isNotEmpty()) item {
-                            CleanupSummary(cleanup.recent, openHistory, openTrash, enabled)
+                        if (outcomeRows.isNotEmpty()) item {
+                            TextButton(onClick = { acknowledgedOutcome = null }) { Text("Показать итог очистки") }
                         }
                         if (result?.skips?.isNotEmpty() == true) {
                             item {
@@ -223,8 +251,12 @@ internal fun InventoryScreen(
                         }
                         if (visible.isEmpty()) item {
                             Text(when {
+                                result?.cancelled == true && result.uniqueEntries.isEmpty() ->
+                                    "До остановки проверки объекты не найдены."
                                 result?.uniqueEntries.isNullOrEmpty() -> "В проверенной области нет объектов."
                                 mode == FindingsFilter.PROTECTED -> "В этой проверке нет защищённых объектов."
+                                mode == FindingsFilter.RECOMMENDATIONS && findings.values.any { it.level == SafetyLevel.PROTECTED } ->
+                                    "Рекомендаций для очистки нет. Защищённые объекты доступны на вкладке «Защищено»."
                                 else -> "В этой проверке нет рекомендаций."
                             })
                         }
@@ -428,7 +460,12 @@ private fun SkipReason.label() = when (this) {
 private fun InventorySkip.location(): String = when (scope.kind) {
     SourceKind.PREVIEW_CACHE -> "Эскизы SafeClean"
     SourceKind.MEDIA_STORE -> "Медиатека Android · ${Uri.decode(uri)}"
-    SourceKind.SAF -> runCatching { SourceSelection.treeLabel(scope.uri) }.getOrDefault(Uri.decode(scope.uri))
+    SourceKind.SAF -> {
+        val target = Uri.parse(uri)
+        runCatching { DocumentsContract.getDocumentId(target) }.getOrNull()
+            ?: runCatching { DocumentsContract.getTreeDocumentId(target) }.getOrNull()
+            ?: Uri.decode(uri)
+    }
 }
 
 internal fun InventoryEntry.locationLabel(): String = when (id.kind) {
@@ -436,7 +473,7 @@ internal fun InventoryEntry.locationLabel(): String = when (id.kind) {
     SourceKind.MEDIA_STORE -> relativePath?.trimEnd('/')?.takeIf(String::isNotBlank) ?: "Медиатека Android"
     SourceKind.SAF -> {
         val tree = runCatching { SourceSelection.treeLabel(scope.uri) }.getOrDefault("Выбранная папка")
-        val document = runCatching { android.provider.DocumentsContract.getDocumentId(Uri.parse(id.uri)) }.getOrNull()
+        val document = runCatching { DocumentsContract.getDocumentId(Uri.parse(id.uri)) }.getOrNull()
         document?.substringBeforeLast('/', "")?.takeIf(String::isNotBlank) ?: tree
     }
 }

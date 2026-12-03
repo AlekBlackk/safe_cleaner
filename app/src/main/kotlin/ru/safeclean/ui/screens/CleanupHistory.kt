@@ -9,6 +9,10 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.unit.dp
@@ -165,11 +169,18 @@ internal fun CleanupSummary(rows: List<Action>, openHistory: () -> Unit, openTra
     Surface(shape = RoundedCornerShape(20.dp),
         color = MaterialTheme.colorScheme.primaryContainer) {
         Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("Итог очистки", style = MaterialTheme.typography.titleLarge)
+            Text("Итог очистки", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLarge)
             val success = rows.filter { it.status == CleanupOutcome.SUCCESS.name }
             val moved = success.filter { it.kind == CleanupKind.TRASH.name }
             val deleted = success.filter { it.kind == CleanupKind.CLEAR_PREVIEW.name }
-            Text("Подтверждено: ${success.size} из ${rows.size}")
+            Text("Подтверждено: ${success.size} из ${rows.size}",
+                Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+            val incomplete = rows.filter { it.status != CleanupOutcome.SUCCESS.name }
+            if (incomplete.isNotEmpty()) {
+                for ((reason, actions) in incomplete.groupBy(::outcomeLabel)) {
+                    Text("$reason · ${actions.size}")
+                }
+            }
             if (moved.isNotEmpty()) Text("В корзине · ${formatBytes(moved.sumOf { it.sizeBytes })}")
             if (deleted.isNotEmpty()) Text("Освобождено · ${formatBytes(deleted.sumOf { it.sizeBytes })}")
             if (expanded) for (row in rows) Text("${row.displayName()} · ${outcomeLabel(row)}")
