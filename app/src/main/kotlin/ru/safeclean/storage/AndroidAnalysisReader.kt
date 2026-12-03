@@ -24,6 +24,7 @@ import java.util.concurrent.TimeUnit
 class AndroidAnalysisReader(
     private val app: Context, private val signal: CancellationSignal,
     private val skips: MutableList<InventorySkip> = mutableListOf(),
+    private val requireOriginalMedia: Boolean = false,
 ) : AnalysisReader {
     private val trustedAuthorities = mutableMapOf<String, Boolean>()
     private val knownOwners = mutableMapOf<String, Boolean>()
@@ -41,7 +42,7 @@ class AndroidAnalysisReader(
         } catch (_: SecurityException) { false }
     }
 
-    private fun trusted(entry: InventoryEntry): Boolean {
+    internal fun trusted(entry: InventoryEntry): Boolean {
         val uri = Uri.parse(entry.id.uri)
         val authority = uri.authority ?: return false
         if (uri.scheme != "content" || authority !in setOf(MediaStore.AUTHORITY, "com.android.externalstorage.documents")) return false
@@ -52,8 +53,28 @@ class AndroidAnalysisReader(
     }
 
     private fun open(entry: InventoryEntry): ParcelFileDescriptor =
-        app.contentResolver.openFileDescriptor(Uri.parse(entry.id.uri), "r", signal)
-            ?: throw IOException("Missing descriptor")
+        if (entry.id.kind == SourceKind.PREVIEW_CACHE) {
+            val file = LocalPreviews(app).resolve(entry.id) ?: throw IOException("Missing preview")
+            ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
+        } else {
+            val uri = Uri.parse(entry.id.uri)
+            val media = entry.id.kind == SourceKind.MEDIA_STORE
+            val openedUri = if (requireOriginalMedia && media && Build.VERSION.SDK_INT >= 29)
+                MediaStore.setRequireOriginal(uri) else uri
+            val descriptor = app.contentResolver.openFileDescriptor(openedUri, "r", signal)
+                ?: throw IOException("Missing descriptor")
+            if (!requireOriginalMedia || !media || Build.VERSION.SDK_INT < 31) descriptor
+            else {
+                try {
+                    val original = MediaStore.getOriginalMediaFormatFileDescriptor(app, descriptor)
+                    if (original !== descriptor) descriptor.close()
+                    original
+                } catch (failure: Exception) {
+                    descriptor.close()
+                    throw failure
+                }
+            }
+        }
 
     private fun stamp(fd: ParcelFileDescriptor): FileStamp? {
         val stat = Os.fstat(fd.fileDescriptor)
@@ -79,14 +100,16 @@ class AndroidAnalysisReader(
             }
     }
 
-    override fun digest(entry: InventoryEntry): String? = read(entry) {
-        if (!trusted(entry)) return@read null
+    override fun digest(entry: InventoryEntry): String? = contentSnapshot(entry)?.sha256
+
+    internal fun contentSnapshot(entry: InventoryEntry): ContentSnapshot? = read(entry) {
+        if (entry.id.kind != SourceKind.PREVIEW_CACHE && !trusted(entry)) return@read null
         open(entry).use { fd ->
             val before = stamp(fd) ?: return@use null
             if (before.size != entry.sizeBytes) return@use null
             val hash = OpenFile(fd).sha256(before.size)
             if (hash == null || before != stamp(fd)) return@use null
-            hash
+            ContentSnapshot(before, hash)
         }
     }
 
@@ -98,6 +121,11 @@ class AndroidAnalysisReader(
             }
         }
     }
+
+    internal fun sameCurrentFile(entry: InventoryEntry, expected: FileStamp): Boolean =
+        read(entry) {
+            (entry.id.kind == SourceKind.PREVIEW_CACHE || trusted(entry)) && open(entry).use { stamp(it) == expected }
+        } == true
 
     override fun image(entry: InventoryEntry): ImageSignature? {
         val bitmap = thumbnail(entry, 96) ?: return null

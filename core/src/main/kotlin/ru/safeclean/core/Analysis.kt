@@ -21,17 +21,23 @@ data class AnalysisRules(
 data class DuplicateEvidence(
     val keeper: InventoryEntry, val sha256: String, val sizeBytes: Long,
     val candidateFile: BackingFile, val keeperFile: BackingFile,
+    val candidateStamp: FileStamp? = null, val keeperStamp: FileStamp? = null,
 )
 
 data class Finding(
     val entry: InventoryEntry, val category: Category, val level: SafetyLevel,
     val explanation: String, val duplicate: DuplicateEvidence? = null,
     val similarTo: ObjectId? = null,
+    val cleanupSnapshot: ContentSnapshot? = null,
 )
 
 data class AnalysisResult(val findings: List<Finding>, val rulesVersion: Int)
-data class FilePair(val candidate: BackingFile, val keeper: BackingFile)
+data class FilePair(
+    val candidate: BackingFile, val keeper: BackingFile,
+    val candidateStamp: FileStamp? = null, val keeperStamp: FileStamp? = null,
+)
 data class FileStamp(val identity: BackingFile, val size: Long, val modifiedNs: Long, val changedNs: Long)
+data class ContentSnapshot(val stamp: FileStamp, val sha256: String)
 
 /** Both handles stay open for the entire check, including the final stat of each file. */
 interface OpenRegularFile {
@@ -49,7 +55,7 @@ fun confirmOpenCopies(
         identityRelation(candidate, keeper, a.identity, b.identity) != IdentityRelation.INDEPENDENT) return null
     if (first.sha256(a.size) != expectedSha || second.sha256(b.size) != expectedSha) return null
     if (a != first.snapshot() || b != second.snapshot()) return null
-    return FilePair(a.identity, b.identity)
+    return FilePair(a.identity, b.identity, a, b)
 }
 data class ImageSignature(val gradient: Long, val red: Int, val green: Int, val blue: Int) {
     fun resembles(other: ImageSignature): Boolean =
@@ -202,8 +208,13 @@ class FileAnalyzer(private val reader: AnalysisReader) {
             for ((sha, matches) in byDigest) {
                 if (matches.size < 2) continue
                 // Keep one anchor for the entire content group, even when some identities are inconclusive.
-                val protected = matches.filter { findings.getValue(it.observationKey).category == Category.PROTECTED }
-                val keeper = protected.firstOrNull() ?: matches.first()
+                val preferred = matches.sortedWith(compareBy<InventoryEntry>(
+                    { isInDownloads(it) },
+                    { it.observationKey.lowercase(Locale.ROOT) },
+                    { it.id.uri },
+                ))
+                val protected = preferred.filter { findings.getValue(it.observationKey).category == Category.PROTECTED }
+                val keeper = protected.firstOrNull() ?: preferred.first()
                 var confirmed = false
                 for (candidate in matches) {
                     checkCancelled()
@@ -215,7 +226,8 @@ class FileAnalyzer(private val reader: AnalysisReader) {
                             "Содержимое совпало. Независимость от сохраняемых файлов не подтверждена.")
                         continue
                     }
-                    val evidence = DuplicateEvidence(keeper, sha, size, pair.candidate, pair.keeper)
+                    val evidence = DuplicateEvidence(keeper, sha, size, pair.candidate, pair.keeper,
+                        pair.candidateStamp, pair.keeperStamp)
                     confirmed = true
                     findings[candidate.observationKey] = Finding(candidate, Category.EXACT_COPY, SafetyLevel.REVIEW,
                         "Размер и SHA-256 совпадают с отдельным файлом «${keeper.name}». Одна копия защищена.", evidence)
@@ -226,6 +238,10 @@ class FileAnalyzer(private val reader: AnalysisReader) {
                     else Finding(keeper, Category.PROTECTED, SafetyLevel.PROTECTED, "Отдельная копия файла не подтверждена.")
             }
         }
+    }
+
+    private fun isInDownloads(entry: InventoryEntry): Boolean = entry.relativePath.orEmpty().split('/').any {
+        it.equals("Download", true) || it.equals("Downloads", true)
     }
 
     private fun verifiedPair(candidate: InventoryEntry, keeper: InventoryEntry, sha: String): FilePair? =

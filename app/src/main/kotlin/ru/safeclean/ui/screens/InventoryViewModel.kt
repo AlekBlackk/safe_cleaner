@@ -3,6 +3,7 @@ package ru.safeclean.ui.screens
 import android.app.Application
 import android.net.Uri
 import android.os.CancellationSignal
+import androidx.activity.result.IntentSenderRequest
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
@@ -16,16 +17,32 @@ import kotlinx.coroutines.withContext
 import ru.safeclean.core.InventoryResult
 import ru.safeclean.core.AnalysisResult
 import ru.safeclean.core.InventoryEntry
+import ru.safeclean.core.Finding
+import ru.safeclean.core.ObjectId
+import ru.safeclean.persistence.SafeCleanDatabase.Action
 import ru.safeclean.persistence.ScanPolicy
 import ru.safeclean.storage.AppsReport
 import ru.safeclean.storage.ScanAnalysis
 import ru.safeclean.storage.SourceSelection
+import ru.safeclean.storage.CleanupItem
+import ru.safeclean.storage.CleanupKind
+import ru.safeclean.storage.CleanupOperations
+import ru.safeclean.storage.PendingCleanup
 import java.io.IOException
 
 internal data class InventoryState(
     val trees: List<String>, val mediaEnabled: Boolean, val fullMediaAccess: Boolean,
     val running: Boolean = false, val count: Int = 0, val result: InventoryResult? = null,
     val analysis: AnalysisResult? = null, val apps: AppsReport? = null,
+    val error: String? = null,
+)
+
+internal data class CleanupState(
+    val selected: Set<ObjectId> = emptySet(),
+    val busy: Boolean = true,
+    val history: List<Action> = emptyList(),
+    val recent: List<Action> = emptyList(),
+    val authorization: IntentSenderRequest? = null,
     val error: String? = null,
 )
 
@@ -36,28 +53,50 @@ internal class InventoryViewModel(application: Application) : AndroidViewModel(a
     private fun selection() = InventoryState(sources.trees.sorted(), sources.mediaEnabled, sources.fullMediaAccess())
     private val current = MutableStateFlow(selection())
     val state = current.asStateFlow()
+    private val operations = CleanupOperations(application)
+    private val cleanupState = MutableStateFlow(CleanupState())
+    val cleanup = cleanupState.asStateFlow()
+    private var pending: PendingCleanup? = null
+
+    init { refreshJournal() }
+
+    fun refreshJournal() {
+        if (pending != null) return
+        cleanupState.update { it.copy(busy = true) }
+        runCleanup {
+            withContext(Dispatchers.IO) { operations.reconcile() }
+            showHistory(showRecent = false)
+        }
+    }
 
     fun addTree(uri: Uri) {
+        if (cleanupState.value.busy) return
         try {
             sources.addTree(uri)
             current.value = selection()
+            resetSelection()
         } catch (_: SecurityException) {
             current.update { it.copy(error = "Не удалось сохранить доступ к папке. Выберите её ещё раз.") }
         }
     }
 
     fun removeTree(uri: String) {
+        if (cleanupState.value.busy) return
         sources.removeTree(uri)
         current.value = selection()
+        resetSelection()
     }
 
     fun setMedia(enabled: Boolean) {
+        if (cleanupState.value.busy) return
         sources.mediaEnabled = enabled
         current.value = selection()
+        resetSelection()
     }
 
     fun scan() {
-        if (signal != null) return
+        if (signal != null || cleanupState.value.busy) return
+        resetSelection()
         val scopes = sources.scopes()
         val cancellation = CancellationSignal()
         signal = cancellation
@@ -85,7 +124,8 @@ internal class InventoryViewModel(application: Application) : AndroidViewModel(a
     }
 
     fun protect(entry: InventoryEntry) {
-        if (signal != null) return
+        if (signal != null || cleanupState.value.busy) return
+        resetSelection()
         viewModelScope.launch {
             withContext(Dispatchers.IO) { ScanPolicy(getApplication()).protect(entry) }
             scan()
@@ -98,4 +138,82 @@ internal class InventoryViewModel(application: Application) : AndroidViewModel(a
         Dispatchers.IO.asExecutor().execute(active::cancel)
     }
     override fun onCleared() { cancel() }
+
+    fun availableOperation(finding: Finding) = operations.kind(finding)
+    fun originalMediaAccess() = operations.originalMediaAccess()
+
+    fun select(id: ObjectId, checked: Boolean) {
+        if (signal != null || cleanupState.value.busy) return
+        cleanupState.update { it.copy(selected = if (checked) it.selected + id else it.selected - id) }
+    }
+
+    fun plan(kind: CleanupKind): List<CleanupItem> {
+        val snapshot = current.value
+        return operations.plan(snapshot.analysis ?: return emptyList(), snapshot.result ?: return emptyList(),
+            cleanupState.value.selected).filter { it.kind == kind }
+    }
+
+    fun confirm(kind: CleanupKind, displayed: List<CleanupItem>) {
+        if (cleanupState.value.busy || signal != null || displayed.isEmpty() || displayed != plan(kind)) return
+        startCleanup { operations.prepare(displayed, kind) }
+    }
+
+    fun restore(original: Action) {
+        if (cleanupState.value.busy || signal != null) return
+        startCleanup { operations.prepareRestore(original) }
+    }
+
+    private fun startCleanup(prepare: () -> PendingCleanup) {
+        cleanupState.update { it.copy(busy = true, error = null) }
+        runCleanup {
+            val prepared = withContext(Dispatchers.IO) { prepare() }
+            if (prepared.authorization != null) {
+                pending = prepared
+                cleanupState.update {
+                    it.copy(authorization = IntentSenderRequest.Builder(prepared.authorization.intentSender).build())
+                }
+            } else {
+                withContext(Dispatchers.IO) { operations.complete(prepared, approved = true) }
+                showHistory()
+            }
+        }
+    }
+
+    fun authorizationLaunched() {
+        cleanupState.update { it.copy(authorization = null) }
+    }
+
+    fun authorizationResult(approved: Boolean) {
+        val active = pending ?: return
+        pending = null
+        runCleanup {
+            withContext(Dispatchers.IO) { operations.complete(active, approved) }
+            showHistory()
+        }
+    }
+
+    private suspend fun showHistory(showRecent: Boolean = true) {
+        val records = withContext(Dispatchers.IO) { operations.history() }
+        cleanupState.update { prior ->
+            val lastId = prior.history.firstOrNull()?.id ?: 0L
+            prior.copy(history = records, selected = emptySet(),
+                recent = if (showRecent) records.takeWhile { it.id > lastId } else emptyList())
+        }
+    }
+
+    private fun runCleanup(block: suspend () -> Unit) {
+        viewModelScope.launch {
+            try {
+                block()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: RuntimeException) {
+                cleanupState.update { it.copy(error = "Не удалось завершить операцию. Проверьте историю после перезапуска.") }
+            } finally {
+                if (pending == null) cleanupState.update { it.copy(busy = false) }
+            }
+        }
+    }
+
+    private fun resetSelection() = cleanupState.update { it.copy(selected = emptySet(), recent = emptyList()) }
 }

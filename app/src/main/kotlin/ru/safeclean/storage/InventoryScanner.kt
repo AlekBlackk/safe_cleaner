@@ -20,6 +20,13 @@ class InventoryScanner(context: Context) {
     private val app = context.applicationContext
     private val resolver = app.contentResolver
 
+    internal fun currentDocument(entry: InventoryEntry): InventoryEntry? {
+        val skips = mutableListOf<InventorySkip>()
+        val current = Reader(entry.scope, CancellationSignal(), skips)
+            .document(entry.id, entry.ancestors)
+        return current.takeIf { skips.isEmpty() }
+    }
+
     /** Call on an IO thread. A cancelled read still returns the already observed entries. */
     fun scan(
         scopes: List<AccessScope>,
@@ -60,25 +67,7 @@ class InventoryScanner(context: Context) {
             read(tree) {
                 val root = documentId(tree, DocumentsContract.getTreeDocumentId(tree))
                 walkDocuments(root, signal::throwIfCanceled, { id, ancestors ->
-                    val uri = Uri.parse(id.uri)
-                    read(uri) {
-                        query(uri, documentColumns) { row ->
-                            val incomplete = row.incomplete()
-                            val hasRow = row.moveToFirst()
-                            documentMetadataSkip(incomplete, hasRow)?.let {
-                                skips += InventorySkip(scope, id.uri, it)
-                            }
-                            if (!hasRow) return@query null
-                            val rawId = row.getString(0)
-                            val local = if (tree.authority == EXTERNAL_DOCUMENTS && ':' in rawId) rawId else null
-                            val mime = row.text(2)
-                            InventoryEntry(id, scope, ancestors, row.text(1) ?: rawId, mime,
-                                row.number(3), row.number(4), mime == Doc.MIME_TYPE_DIR,
-                                local?.substringAfter(':')?.substringBeforeLast('/', ""),
-                                row.number(5)?.toInt(), local?.let(::localKey)
-                                    ?: DocumentsContract.buildDocumentUri(tree.authority, rawId).toString())
-                        }
-                    }
+                    document(id, ancestors)
                 }, { parent, emit ->
                     val uri = Uri.parse(parent.uri)
                     read(uri) {
@@ -93,6 +82,29 @@ class InventoryScanner(context: Context) {
                         }
                     }
                 }, collect)
+            }
+        }
+
+        fun document(id: ObjectId, ancestors: List<ObjectId>): InventoryEntry? {
+            val uri = Uri.parse(id.uri)
+            return read(uri) {
+                query(uri, documentColumns) { row ->
+                    val incomplete = row.incomplete()
+                    val hasRow = row.moveToFirst()
+                    documentMetadataSkip(incomplete, hasRow)?.let {
+                        skips += InventorySkip(scope, id.uri, it)
+                    }
+                    if (!hasRow) return@query null
+                    val rawId = row.getString(0)
+                    if (rawId != DocumentsContract.getDocumentId(uri)) throw IOException("Document ID changed")
+                    val local = if (uri.authority == EXTERNAL_DOCUMENTS && ':' in rawId) rawId else null
+                    val mime = row.text(2)
+                    InventoryEntry(id, scope, ancestors, row.text(1) ?: rawId, mime,
+                        row.number(3), row.number(4), mime == Doc.MIME_TYPE_DIR,
+                        local?.substringAfter(':')?.substringBeforeLast('/', ""),
+                        row.number(5)?.toInt(), local?.let(::localKey)
+                            ?: DocumentsContract.buildDocumentUri(uri.authority, rawId).toString())
+                }
             }
         }
 

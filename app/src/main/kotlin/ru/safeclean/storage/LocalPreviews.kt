@@ -12,6 +12,9 @@ import android.system.OsConstants
 import ru.safeclean.core.*
 import java.io.File
 import java.io.IOException
+import java.nio.file.Files
+import java.nio.file.NoSuchFileException
+import java.nio.file.SecureDirectoryStream
 import java.security.MessageDigest
 
 /** Only this private directory and the preview format emitted by SafeClean belong to the cache rule. */
@@ -47,6 +50,26 @@ class LocalPreviews(context: Context) {
     }
 
     private companion object { val writeLock = Any() }
+
+    internal fun deleteCurrent(entry: InventoryEntry, check: () -> Boolean): CleanupOutcome = synchronized(writeLock) {
+        val file = resolve(entry.id) ?: return@synchronized CleanupOutcome.CHANGED
+        if (file.length() != entry.sizeBytes || file.lastModified() != entry.modifiedMillis || !check())
+            return@synchronized CleanupOutcome.CHANGED
+        Files.newDirectoryStream(directory.toPath()).use { directoryHandle ->
+            val secure = directoryHandle as? SecureDirectoryStream ?: return@synchronized CleanupOutcome.UNAVAILABLE
+            try {
+                secure.deleteFile(file.toPath().fileName)
+            } catch (_: NoSuchFileException) {
+                return@synchronized CleanupOutcome.CHANGED
+            }
+        }
+        try {
+            Os.lstat(file.path)
+            CleanupOutcome.UNCERTAIN
+        } catch (failure: ErrnoException) {
+            if (failure.errno == OsConstants.ENOENT) CleanupOutcome.SUCCESS else CleanupOutcome.UNCERTAIN
+        }
+    }
 
     fun resolve(id: ObjectId): File? {
         if (id.kind != SourceKind.PREVIEW_CACHE) return null

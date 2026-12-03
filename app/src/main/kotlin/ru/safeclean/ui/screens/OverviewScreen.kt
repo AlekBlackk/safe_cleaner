@@ -17,7 +17,9 @@ import ru.safeclean.ui.components.StorageGauge
 import ru.safeclean.ui.components.formatBytes
 
 @Composable
-internal fun OverviewScreen(volume: VolumeState, refresh: () -> Unit, sourceCount: Int, openInventory: () -> Unit) {
+internal fun OverviewScreen(
+    volume: VolumeState, refresh: () -> Unit, sourceCount: Int, openHistory: () -> Unit, openInventory: () -> Unit,
+) {
     val colors = MaterialTheme.colorScheme
     Surface(color = colors.background, contentColor = colors.onBackground) {
         Box(Modifier.fillMaxSize().safeDrawingPadding(), contentAlignment = Alignment.TopCenter) {
@@ -59,6 +61,7 @@ internal fun OverviewScreen(volume: VolumeState, refresh: () -> Unit, sourceCoun
                         Text(if (sourceCount == 0) "Источники ещё не выбраны" else "Выбрано источников: $sourceCount",
                             style = MaterialTheme.typography.titleMedium)
                         TextButton(onClick = openInventory) { Text("Перейти к сканированию") }
+                        TextButton(onClick = openHistory) { Text("История и корзина") }
                     }
                 }
                 Button(onClick = refresh, enabled = volume != VolumeState.Loading,

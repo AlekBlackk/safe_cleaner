@@ -21,7 +21,7 @@ class ScanPolicy(context: Context) {
         Exclusion(ObjectId(SourceKind.valueOf(it.source), it.uri), it.canonicalKey, it.directory)
     }
 
-    fun protect(entry: InventoryEntry) {
+    fun protect(entry: InventoryEntry) = synchronized(exclusionLock) {
         dao.protect(SafeCleanDatabase.Excluded().apply {
             source = entry.id.kind.name
             uri = entry.id.uri
@@ -30,5 +30,10 @@ class ScanPolicy(context: Context) {
         })
     }
 
-    fun unprotect(id: ObjectId) = dao.unprotect(id.kind.name, id.uri)
+    fun unprotect(id: ObjectId) = synchronized(exclusionLock) { dao.unprotect(id.kind.name, id.uri) }
+
+    internal fun <T> withExclusions(block: (List<Exclusion>) -> T): T =
+        synchronized(exclusionLock) { block(exclusions()) }
+
+    private companion object { val exclusionLock = Any() }
 }

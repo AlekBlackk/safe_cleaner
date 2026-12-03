@@ -37,6 +37,18 @@ class AnalysisTest {
         FileAnalyzer(reader).analyze(InventoryResult(entries, skips, cancelled), excluded,
             AnalysisRules(), now, {}).findings
 
+    @Test fun keeperRemainsOutsideDownloadsRegardlessOfProviderOrder() {
+        val original = entry("Documents/fixture/Originals/lighthouse.png", "image/png")
+        val copy = entry("Documents/fixture/Downloads/lighthouse-copy.png", "image/png")
+        reader.content[original.id] = "same"
+        reader.content[copy.id] = "same"
+        reader.backing[original.id] = BackingFile(5, 1)
+        reader.backing[copy.id] = BackingFile(5, 2)
+
+        assertEquals(original, analyze(listOf(copy, original)).first().duplicate?.keeper)
+        assertEquals(original, analyze(listOf(original, copy)).last().duplicate?.keeper)
+    }
+
     @Test fun exactCopiesRequireHashAndPhysicalIndependenceAndAlwaysProtectAnAnchor() {
         val files = listOf("a/file", "b/file", "c/file", "d/file", "e/file").map { entry(it) }
         files.forEachIndexed { index, file ->

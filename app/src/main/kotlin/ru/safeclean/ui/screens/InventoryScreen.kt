@@ -1,6 +1,7 @@
 package ru.safeclean.ui.screens
 
 import android.content.Intent
+import android.os.Build
 import android.provider.Settings
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -19,15 +20,29 @@ import ru.safeclean.core.SkipReason
 import ru.safeclean.core.SafetyLevel
 import ru.safeclean.core.InventoryEntry
 import ru.safeclean.core.SourceKind
+import ru.safeclean.core.Category
+import ru.safeclean.core.manualCleanupCategories
+import ru.safeclean.storage.CleanupKind
+import ru.safeclean.storage.CleanupItem
 import ru.safeclean.storage.SourceSelection
 import ru.safeclean.ui.components.formatBytes
 
 @Composable
-internal fun InventoryScreen(model: InventoryViewModel, back: () -> Unit) {
+internal fun InventoryScreen(
+    model: InventoryViewModel, originalMediaAccess: Boolean, requestOriginals: () -> Unit,
+    openHistory: () -> Unit, back: () -> Unit,
+) {
     val state by model.state.collectAsStateWithLifecycle()
+    val cleanup by model.cleanup.collectAsStateWithLifecycle()
+    val canChange = !state.running && !cleanup.busy
     val context = LocalContext.current
     var showApps by remember { mutableStateOf(false) }
     var preview by remember { mutableStateOf<InventoryEntry?>(null) }
+    var confirmation by remember { mutableStateOf<List<CleanupItem>>(emptyList()) }
+    if (confirmation.isNotEmpty()) CleanupConfirmation(confirmation, onDismiss = { confirmation = emptyList() }) {
+        model.confirm(confirmation.first().kind, confirmation)
+        confirmation = emptyList()
+    }
     preview?.let { ImagePreview(it) { preview = null } }
     val chooseTree = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) {
         if (it != null) model.addTree(it)
@@ -35,42 +50,51 @@ internal fun InventoryScreen(model: InventoryViewModel, back: () -> Unit) {
     val mediaAccess = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         model.setMedia(true)
     }
-    BackHandler(onBack = back)
+    BackHandler { if (!cleanup.busy) back() }
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         Box(Modifier.fillMaxSize().safeDrawingPadding(), contentAlignment = Alignment.TopCenter) {
             LazyColumn(Modifier.widthIn(max = 560.dp).fillMaxWidth(), contentPadding = PaddingValues(20.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 item {
-                    TextButton(onClick = back) { Text("К обзору") }
+                    TextButton(onClick = back, enabled = !cleanup.busy) { Text("К обзору") }
                     Text("Сканирование", style = MaterialTheme.typography.headlineMedium)
                 }
                 items(state.trees) { uri ->
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(SourceSelection.treeLabel(uri), Modifier.weight(1f))
-                        TextButton(onClick = { model.removeTree(uri) }, enabled = !state.running) { Text("Убрать") }
+                        TextButton(onClick = { model.removeTree(uri) }, enabled = canChange) { Text("Убрать") }
                     }
                 }
                 item {
-                    OutlinedButton(onClick = { chooseTree.launch(null) }, enabled = !state.running) { Text("Добавить папку") }
+                    OutlinedButton(onClick = { chooseTree.launch(null) }, enabled = canChange) { Text("Добавить папку") }
                 }
                 item {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("Фото, видео и аудио", Modifier.weight(1f))
                         Switch(state.mediaEnabled, onCheckedChange = {
                             if (it) mediaAccess.launch(SourceSelection.mediaPermissions()) else model.setMedia(false)
-                        }, enabled = !state.running)
+                        }, enabled = canChange)
                     }
                     if (state.mediaEnabled && !state.fullMediaAccess)
                         Text("Включены только медиафайлы, которые Android разрешает читать.")
+                    if (state.mediaEnabled && Build.VERSION.SDK_INT >= 30 && !originalMediaAccess)
+                        TextButton(onClick = requestOriginals, enabled = canChange) { Text("Разрешить проверку оригиналов") }
                 }
                 state.error?.let { item { Text(it, color = MaterialTheme.colorScheme.error) } }
+                cleanup.error?.let { item { Text(it, color = MaterialTheme.colorScheme.error) } }
+                if (cleanup.busy) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
+                if (cleanup.recent.isNotEmpty()) item {
+                    Text("Итог очистки", style = MaterialTheme.typography.titleLarge)
+                    for (row in cleanup.recent.take(3)) Text("${row.name} · ${outcomeLabel(row)}")
+                    TextButton(onClick = openHistory, enabled = !cleanup.busy) { Text("История и корзина") }
+                }
                 item {
                     if (state.running) {
                         LinearProgressIndicator(Modifier.fillMaxWidth())
                         Text("Найдено объектов: ${state.count}")
                         OutlinedButton(onClick = model::cancel) { Text("Остановить") }
                     } else {
-                        Button(onClick = model::scan, modifier = Modifier.fillMaxWidth()) { Text("Сканировать") }
+                        Button(onClick = model::scan, enabled = canChange, modifier = Modifier.fillMaxWidth()) { Text("Сканировать") }
                     }
                 }
                 state.result?.let { result ->
@@ -82,6 +106,14 @@ internal fun InventoryScreen(model: InventoryViewModel, back: () -> Unit) {
                         }
                         Text(title, style = MaterialTheme.typography.titleLarge)
                         Text("Объектов: ${result.uniqueEntries.size} · Пропусков: ${result.skips.size}")
+                    }
+                    if (cleanup.selected.isNotEmpty()) item {
+                        for (kind in listOf(CleanupKind.TRASH, CleanupKind.CLEAR_PREVIEW)) {
+                            val items = model.plan(kind)
+                            if (items.isNotEmpty()) OutlinedButton(onClick = { confirmation = items }, enabled = canChange) {
+                                Text("${kind.label()} · ${items.size}")
+                            }
+                        }
                     }
                     items(result.skips) { skip ->
                         val reason = when (skip.reason) {
@@ -107,7 +139,23 @@ internal fun InventoryScreen(model: InventoryViewModel, back: () -> Unit) {
                                 Text("$level · ${finding.explanation}", style = MaterialTheme.typography.bodySmall)
                                 if (entry.mimeType?.startsWith("image/") == true && entry.id.kind != SourceKind.PREVIEW_CACHE)
                                     TextButton(onClick = { preview = entry }) { Text("Посмотреть изображение") }
-                                TextButton(onClick = { model.protect(entry) }) { Text("Добавить в исключения") }
+                                TextButton(onClick = { model.protect(entry) }, enabled = canChange) { Text("Добавить в исключения") }
+                                if (finding.category == Category.EXACT_COPY || finding.category in manualCleanupCategories) {
+                                    val operation = model.availableOperation(finding)
+                                    if (operation != null) Row(verticalAlignment = Alignment.CenterVertically) {
+                                        val checked = entry.id in cleanup.selected
+                                        Checkbox(checked, onCheckedChange = { model.select(entry.id, it) }, enabled = canChange)
+                                        Text(operation.label())
+                                    } else Text(if (entry.id.kind == SourceKind.SAF)
+                                        "Файл доступен для просмотра. Провайдер папки не гарантирует удаление проверенного объекта."
+                                    else if (entry.id.kind == SourceKind.MEDIA_STORE && Build.VERSION.SDK_INT >= 30 && !originalMediaAccess)
+                                        "Для корзины нужен доступ к оригиналам. Android запрашивает его как доступ к геоданным медиа."
+                                    else "Действие недоступно для этого источника.",
+                                        style = MaterialTheme.typography.bodySmall)
+                                }
+                                if (finding.category == Category.EMPTY_DIRECTORY)
+                                    Text("Удаление папки недоступно: её содержимое может измениться после проверки.",
+                                        style = MaterialTheme.typography.bodySmall)
                             }
                         }
                     }

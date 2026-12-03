@@ -11,10 +11,12 @@ import androidx.room.PrimaryKey;
 import androidx.room.Query;
 import androidx.room.Room;
 import androidx.room.RoomDatabase;
+import androidx.room.migration.Migration;
+import androidx.sqlite.db.SupportSQLiteDatabase;
 import java.util.List;
 
-@Database(entities = {SafeCleanDatabase.Excluded.class, SafeCleanDatabase.Rules.class},
-        version = 1, exportSchema = false)
+@Database(entities = {SafeCleanDatabase.Excluded.class, SafeCleanDatabase.Rules.class,
+        SafeCleanDatabase.Action.class}, version = 2, exportSchema = false)
 public abstract class SafeCleanDatabase extends RoomDatabase {
     @Entity(tableName = "exclusions", primaryKeys = {"source", "uri"})
     public static class Excluded {
@@ -43,13 +45,50 @@ public abstract class SafeCleanDatabase extends RoomDatabase {
 
     public abstract PolicyDao policy();
 
+    @Entity(tableName = "cleanup_actions")
+    public static class Action {
+        @PrimaryKey(autoGenerate = true) public long id;
+        public long createdMillis;
+        @NonNull public String kind = "";
+        @NonNull public String source = "";
+        @NonNull public String uri = "";
+        @NonNull public String name = "";
+        @NonNull public String status = "";
+        public long sizeBytes;
+        public String evidence;
+        public Long expiresMillis;
+    }
+
+    @Dao
+    public interface CleanupDao {
+        @Insert List<Long> record(List<Action> actions);
+        @Query("UPDATE cleanup_actions SET status = :status, evidence = :evidence, expiresMillis = :expiry WHERE id = :id")
+        void finish(long id, String status, String evidence, Long expiry);
+        @Query("SELECT * FROM cleanup_actions ORDER BY id DESC")
+        List<Action> history();
+        @Query("SELECT * FROM cleanup_actions WHERE status IN ('WAITING', 'APPLYING', 'UNCERTAIN') ORDER BY id DESC")
+        List<Action> unresolved();
+    }
+
+    public abstract CleanupDao cleanup();
+
+    private static final Migration MIGRATION_1_2 = new Migration(1, 2) {
+        @Override public void migrate(@NonNull SupportSQLiteDatabase db) {
+            db.execSQL("CREATE TABLE cleanup_actions (id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, "
+                    + "createdMillis INTEGER NOT NULL, kind TEXT NOT NULL, source TEXT NOT NULL, "
+                    + "uri TEXT NOT NULL, name TEXT NOT NULL, status TEXT NOT NULL, sizeBytes INTEGER NOT NULL, "
+                    + "evidence TEXT, expiresMillis INTEGER)");
+        }
+    };
+
     private static volatile SafeCleanDatabase instance;
     public static SafeCleanDatabase open(Context context) {
         SafeCleanDatabase current = instance;
         if (current != null) return current;
         synchronized (SafeCleanDatabase.class) {
             if (instance == null)
-                instance = Room.databaseBuilder(context.getApplicationContext(), SafeCleanDatabase.class, "safeclean.db").build();
+                instance = Room.databaseBuilder(context.getApplicationContext(), SafeCleanDatabase.class, "safeclean.db")
+                        .addMigrations(MIGRATION_1_2).build();
             return instance;
         }
     }

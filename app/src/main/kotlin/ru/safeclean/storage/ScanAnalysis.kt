@@ -17,7 +17,9 @@ class ScanAnalysis(context: Context) {
         includeApps: Boolean = true, onProgress: (Int) -> Unit = {},
     ): ScanReport {
         val cache = LocalPreviews(app).scope
-        val inventory = InventoryScanner(app).scan(scopes + cache, signal, onProgress)
+        // Prefer the reversible MediaStore route for locally indexed files seen through both providers.
+        val inventory = InventoryScanner(app).scan(scopes.sortedBy { it.kind != SourceKind.MEDIA_STORE } + cache,
+            signal, onProgress)
         if (inventory.cancelled) return ScanReport(inventory, null, null)
         val skips = inventory.skips.toMutableList()
         return try {
@@ -26,11 +28,18 @@ class ScanAnalysis(context: Context) {
             val policy = ScanPolicy(app)
             val rules = policy.rules()
             val now = System.currentTimeMillis()
-            val analysis = FileAnalyzer(AndroidAnalysisReader(app, signal, skips)).analyze(
+            val reader = AndroidAnalysisReader(app, signal, skips)
+            val analysis = FileAnalyzer(reader).analyze(
                 inventory, policy.exclusions(), rules, now, signal::throwIfCanceled)
+            val withSnapshots = analysis.copy(findings = analysis.findings.map { finding ->
+                if (finding.category in manualCleanupCategories && finding.level != SafetyLevel.PROTECTED &&
+                    finding.entry.id.kind != SourceKind.SAF)
+                    finding.copy(cleanupSnapshot = reader.contentSnapshot(finding.entry))
+                else finding
+            })
             val apps = if (includeApps) ApplicationUsage(app).read(signal, rules.oldDays, now) else null
             signal.throwIfCanceled()
-            ScanReport(inventory.copy(skips = skips.distinct()), analysis, apps)
+            ScanReport(inventory.copy(skips = skips.distinct()), withSnapshots, apps)
         } catch (cancelled: OperationCanceledException) {
             if (!signal.isCanceled) throw cancelled
             ScanReport(inventory.copy(cancelled = true, skips = skips.distinct()), null, null)
