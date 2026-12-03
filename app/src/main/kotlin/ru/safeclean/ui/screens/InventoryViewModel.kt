@@ -3,6 +3,8 @@ package ru.safeclean.ui.screens
 import android.app.Application
 import android.net.Uri
 import android.os.CancellationSignal
+import android.provider.DocumentsContract
+import android.provider.MediaStore
 import androidx.activity.result.IntentSenderRequest
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -17,11 +19,15 @@ import kotlinx.coroutines.withContext
 import ru.safeclean.core.InventoryResult
 import ru.safeclean.core.AnalysisResult
 import ru.safeclean.core.InventoryEntry
+import ru.safeclean.core.AnalysisRules
+import ru.safeclean.core.Exclusion
 import ru.safeclean.core.Finding
+import ru.safeclean.core.SourceKind
 import ru.safeclean.core.ObjectId
 import ru.safeclean.persistence.SafeCleanDatabase.Action
 import ru.safeclean.persistence.ScanPolicy
 import ru.safeclean.storage.AppsReport
+import ru.safeclean.storage.ScanPhase
 import ru.safeclean.storage.ScanAnalysis
 import ru.safeclean.storage.SourceSelection
 import ru.safeclean.storage.CleanupItem
@@ -35,6 +41,9 @@ internal data class InventoryState(
     val running: Boolean = false, val count: Int = 0, val result: InventoryResult? = null,
     val analysis: AnalysisResult? = null, val apps: AppsReport? = null,
     val error: String? = null,
+    val lastCompletedMillis: Long? = null,
+    val phase: ScanPhase = ScanPhase.LISTING,
+    val unavailableTrees: Set<String> = emptySet(),
 )
 
 internal data class CleanupState(
@@ -46,11 +55,85 @@ internal data class CleanupState(
     val error: String? = null,
 )
 
+internal data class PolicyState(
+    val rules: AnalysisRules? = null,
+    val exclusions: List<LocatedExclusion> = emptyList(),
+    val failed: Boolean = false,
+)
+
+internal data class LocatedExclusion(val exclusion: Exclusion, val name: String, val location: String)
+
 internal class InventoryViewModel(application: Application) : AndroidViewModel(application) {
     private val sources = SourceSelection(application)
     private val scanner = ScanAnalysis(application)
     private var signal: CancellationSignal? = null
-    private fun selection() = InventoryState(sources.trees.sorted(), sources.mediaEnabled, sources.fullMediaAccess())
+    private val scanPreferences = application.getSharedPreferences("scan_summary", Application.MODE_PRIVATE)
+    private fun selection() = InventoryState(
+        sources.trees.sorted(), sources.mediaEnabled, sources.fullMediaAccess(),
+        lastCompletedMillis = scanPreferences.getLong("completed", 0).takeIf { it > 0 },
+        unavailableTrees = sources.unavailableTrees(),
+    )
+    private val policyState = MutableStateFlow(PolicyState())
+    val policy = policyState.asStateFlow()
+
+    fun refreshSourceAccess() {
+        current.update { it.copy(fullMediaAccess = sources.fullMediaAccess(), unavailableTrees = sources.unavailableTrees()) }
+    }
+
+    fun refreshPolicy() {
+        viewModelScope.launch { readPolicy() }
+    }
+
+    private suspend fun readPolicy() {
+        policyState.value = withContext(Dispatchers.IO) {
+            try {
+                val policy = ScanPolicy(getApplication())
+                PolicyState(policy.rules(), policy.exclusions().map(::locateExclusion))
+            } catch (_: android.database.sqlite.SQLiteException) {
+                PolicyState(failed = true)
+            }
+        }
+    }
+
+    private fun locateExclusion(entry: Exclusion): LocatedExclusion {
+        if (entry.id.kind == SourceKind.PREVIEW_CACHE)
+            return LocatedExclusion(entry, "Эскиз SafeClean", "Локальные эскизы SafeClean")
+        val uri = Uri.parse(entry.id.uri)
+        val media = entry.id.kind == SourceKind.MEDIA_STORE
+        val fallback = if (media) "Медиатека Android" else "Выбранная папка"
+        val known = current.value.result?.entries?.firstOrNull { it.id == entry.id }
+        if (known != null) return LocatedExclusion(entry, known.name, known.locationLabel())
+        val name = if (media) MediaStore.MediaColumns.DISPLAY_NAME else DocumentsContract.Document.COLUMN_DISPLAY_NAME
+        val hasRelativePath = media && android.os.Build.VERSION.SDK_INT >= 29
+        val columns = if (hasRelativePath) arrayOf(name, MediaStore.MediaColumns.RELATIVE_PATH) else arrayOf(name)
+        try {
+            getApplication<Application>().contentResolver.query(uri, columns, null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val displayName = cursor.getString(0)?.takeIf(String::isNotBlank)
+                    val path = if (hasRelativePath) cursor.getString(1)?.trimEnd('/')?.takeIf(String::isNotBlank) else null
+                    if (displayName != null) return LocatedExclusion(entry, displayName, path ?: fallback)
+                }
+            }
+        } catch (_: RuntimeException) {
+            // Access may have been revoked or a document provider may no longer be present.
+        }
+        val document = if (media) null else runCatching { DocumentsContract.getDocumentId(uri) }.getOrNull()
+        return LocatedExclusion(entry, document?.substringAfterLast('/') ?: "Имя недоступно",
+            document?.substringBeforeLast('/', "")?.takeIf(String::isNotBlank) ?: fallback)
+    }
+
+    fun unprotect(id: ObjectId) {
+        if (signal != null || cleanupState.value.busy) return
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) { ScanPolicy(getApplication()).unprotect(id) }
+                readPolicy()
+                if (current.value.result != null) scan()
+            } catch (_: android.database.sqlite.SQLiteException) {
+                policyState.update { it.copy(failed = true) }
+            }
+        }
+    }
     private val current = MutableStateFlow(selection())
     val state = current.asStateFlow()
     private val operations = CleanupOperations(application)
@@ -106,9 +189,14 @@ internal class InventoryViewModel(application: Application) : AndroidViewModel(a
         viewModelScope.launch {
             try {
                 val result = withContext(Dispatchers.IO) {
-                    scanner.run(scopes, cancellation) { count -> current.update { it.copy(count = count) } }
+                    scanner.run(scopes, cancellation, onPhase = { phase -> current.update { it.copy(phase = phase) } }) {
+                        count -> current.update { it.copy(count = count) }
+                    }
                 }
+                val completed = if (result.inventory.cancelled) current.value.lastCompletedMillis
+                    else System.currentTimeMillis().also { scanPreferences.edit().putLong("completed", it).apply() }
                 current.update { it.copy(count = result.inventory.uniqueEntries.size, result = result.inventory,
+                    lastCompletedMillis = completed,
                     analysis = result.analysis, apps = result.apps) }
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -129,8 +217,12 @@ internal class InventoryViewModel(application: Application) : AndroidViewModel(a
         if (signal != null || cleanupState.value.busy) return
         resetSelection()
         viewModelScope.launch {
-            withContext(Dispatchers.IO) { ScanPolicy(getApplication()).protect(entry) }
-            scan()
+            try {
+                withContext(Dispatchers.IO) { ScanPolicy(getApplication()).protect(entry) }
+                scan()
+            } catch (_: android.database.sqlite.SQLiteException) {
+                current.update { it.copy(error = "Не удалось сохранить исключение. Повторите попытку.") }
+            }
         }
     }
 

@@ -14,6 +14,12 @@ import ru.safeclean.core.SourceKind
 class SourceSelection(private val context: Context) {
     private val prefs = context.getSharedPreferences("scan_sources", Context.MODE_PRIVATE)
     val trees: Set<String> get() = prefs.getStringSet("trees", emptySet()).orEmpty().toSet()
+    fun unavailableTrees(): Set<String> {
+        val granted = context.contentResolver.persistedUriPermissions.filter { it.isReadPermission }
+            .mapTo(mutableSetOf()) { it.uri.toString() }
+        return trees - granted
+    }
+
     var mediaEnabled: Boolean
         get() = prefs.getBoolean("media", false)
         set(value) { prefs.edit().putBoolean("media", value).apply() }

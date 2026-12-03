@@ -1,0 +1,122 @@
+package ru.safeclean.ui.screens
+
+import android.content.Intent
+import android.provider.Settings
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import ru.safeclean.core.Category
+import ru.safeclean.ui.components.CategoryMap
+import ru.safeclean.ui.components.MapSegment
+import ru.safeclean.ui.components.formatBytes
+
+internal fun Category.label() = when (this) {
+    Category.PREVIEW_CACHE -> "Эскизы SafeClean"
+    Category.EXACT_COPY -> "Точные копии"
+    Category.KEEPER -> "Сохраняемые копии"
+    Category.SIMILAR_IMAGE -> "Похожие изображения"
+    Category.OLD_APK -> "Старые APK"
+    Category.DOWNLOAD -> "Загрузки"
+    Category.LARGE -> "Крупные файлы"
+    Category.EMPTY_DIRECTORY -> "Пустые папки"
+    Category.PACKAGE_REMNANT -> "Папки приложений"
+    Category.PROTECTED -> "Защищённые файлы"
+    Category.UNKNOWN -> "Остальные файлы"
+}
+
+@Composable
+internal fun MemoryScreen(
+    volume: VolumeState,
+    state: InventoryState,
+    openCategory: (Category) -> Unit,
+    scan: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    val entries = remember(state.analysis) { state.analysis?.findings.orEmpty().filterNot { it.entry.isDirectory } }
+    val groups = entries.groupBy { it.category }.toList()
+        .sortedByDescending { (_, entries) -> entries.sumOf { it.entry.sizeBytes?.toDouble() ?: 0.0 } }
+    val context = LocalContext.current
+    var showApps by rememberSaveable { mutableStateOf(false) }
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+        LazyColumn(Modifier.widthIn(max = 680.dp).fillMaxWidth(), contentPadding = PaddingValues(20.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            item {
+                Text("Память устройства", style = MaterialTheme.typography.titleLarge)
+                when (volume) {
+                    is VolumeState.Ready -> {
+                        Text("Всего ${formatBytes(volume.capacity.totalBytes)}")
+                        CategoryMap(listOf(
+                            MapSegment("Занято", volume.capacity.usedBytes, colors.primary),
+                            MapSegment("Свободно", volume.capacity.freeBytes, colors.outlineVariant),
+                        ))
+                    }
+                    VolumeState.Loading -> LinearProgressIndicator(Modifier.fillMaxWidth())
+                    VolumeState.Unavailable -> Text("Не удалось прочитать объём памяти", color = colors.error)
+                }
+            }
+            item {
+                HorizontalDivider(Modifier.padding(bottom = 16.dp))
+                Text("Доступная выборка", style = MaterialTheme.typography.titleLarge)
+                if (groups.isEmpty()) {
+                    Text(if (state.result == null) "Для карты нужен результат сканирования." else if (state.result.cancelled) "Сканирование остановлено до классификации файлов."
+                        else "В проверенной области нет классифицированных файлов.")
+                    Button(onClick = scan, modifier = Modifier.heightIn(min = 48.dp)) {
+                        Text(if (state.running) "Текущая проверка" else "Сканировать")
+                    }
+                } else {
+                    val known = entries.sumOf { it.entry.sizeBytes ?: 0L }
+                    val unknown = entries.count { !it.entry.isDirectory && it.entry.sizeBytes == null }
+                    Text("Известный объём · ${formatBytes(known)}")
+                    if (unknown > 0) Text("Файлы без известного размера: $unknown")
+                    if (state.result?.cancelled == true || state.result?.skips?.isNotEmpty() == true)
+                        Text("Карта построена по частичному результату.")
+                    CategoryMap(groups.mapIndexed { index, (category, findings) ->
+                        val color = when (index % 4) {
+                            0 -> colors.primary
+                            1 -> lerp(colors.primary, colors.onSurface, 0.45f)
+                            2 -> lerp(colors.primary, colors.surface, 0.50f)
+                            else -> colors.outlineVariant
+                        }
+                        MapSegment(category.label(), findings.sumOf { it.entry.sizeBytes ?: 0L }, color)
+                    }) { index -> openCategory(groups[index].first) }
+                }
+            }
+            state.apps?.let { report ->
+                item {
+                    HorizontalDivider(Modifier.padding(bottom = 16.dp))
+                    Text("Приложения", style = MaterialTheme.typography.titleLarge)
+                    Text("Видимые Android пакеты · ${report.apps.size}")
+                    Text(if (report.usageAccess) "Источник размеров и использования · статистика Android"
+                        else "Показаны только пакеты. Для размеров и дат нужен доступ к статистике Android.")
+                    if (!report.usageAccess) {
+                        val intent = Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)
+                        if (intent.resolveActivity(context.packageManager) != null)
+                            TextButton(onClick = { context.startActivity(intent) }) { Text("Открыть доступ к статистике") }
+                    }
+                    TextButton(onClick = { showApps = !showApps }) {
+                        Text(if (showApps) "Свернуть список" else "Показать приложения")
+                    }
+                }
+                if (showApps) items(report.apps) { info ->
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(info.label, style = MaterialTheme.typography.titleMedium)
+                        info.sizeBytes?.let { Text("Размер · ${formatBytes(it)}") }
+                        info.cacheBytes?.let { Text("Кэш · ${formatBytes(it)}") }
+                        info.lastUsedMillis?.let {
+                            Text("Последнее использование · ${java.text.DateFormat.getDateInstance().format(java.util.Date(it))}")
+                        }
+                        if (info.unused) Text("Давно не использовалось")
+                    }
+                }
+            }
+        }
+    }
+}
