@@ -16,16 +16,18 @@ import android.system.OsConstants
 import ru.safeclean.core.*
 import java.io.File
 import java.io.IOException
+import java.nio.file.Files
+import java.nio.file.attribute.FileTime
+import java.util.concurrent.TimeUnit
 
 /** Adapter for a single analysis pass. A digest is tied to the descriptor's stable stat snapshot. */
 class AndroidAnalysisReader(
     private val app: Context, private val signal: CancellationSignal,
     private val skips: MutableList<InventorySkip> = mutableListOf(),
 ) : AnalysisReader {
-    private data class Stamp(val file: BackingFile, val size: Long, val modified: Long, val changed: Long)
-    private val hashed = mutableMapOf<ObjectId, Stamp>()
     private val trustedAuthorities = mutableMapOf<String, Boolean>()
     private val knownOwners = mutableMapOf<String, Boolean>()
+    private val apkInspector by lazy { ApkInspector(app) }
 
     override fun removedOwner(packageName: String): Boolean = knownOwners.getOrPut(packageName) {
         try {
@@ -53,10 +55,28 @@ class AndroidAnalysisReader(
         app.contentResolver.openFileDescriptor(Uri.parse(entry.id.uri), "r", signal)
             ?: throw IOException("Missing descriptor")
 
-    private fun stamp(fd: ParcelFileDescriptor): Stamp? {
+    private fun stamp(fd: ParcelFileDescriptor): FileStamp? {
         val stat = Os.fstat(fd.fileDescriptor)
         if (!OsConstants.S_ISREG(stat.st_mode) || stat.st_ino <= 0) return null
-        return Stamp(BackingFile(stat.st_dev, stat.st_ino), stat.st_size, stat.st_mtime, stat.st_ctime)
+        val identity = BackingFile(stat.st_dev, stat.st_ino)
+        if (Build.VERSION.SDK_INT >= 27)
+            return FileStamp(identity, stat.st_size, stat.st_mtim.tv_sec * 1_000_000_000L + stat.st_mtim.tv_nsec,
+                stat.st_ctim.tv_sec * 1_000_000_000L + stat.st_ctim.tv_nsec)
+        // API 26 exposes second precision in StructStat. Read the bound Linux descriptor attributes.
+        val times = try {
+            Files.readAttributes(File("/proc/self/fd/${fd.fd}").toPath(), "unix:lastModifiedTime,ctime")
+        } catch (_: UnsupportedOperationException) { return null }
+        val modified = times["lastModifiedTime"] as? FileTime ?: return null
+        val changed = times["ctime"] as? FileTime ?: return null
+        return FileStamp(identity, stat.st_size, modified.to(TimeUnit.NANOSECONDS), changed.to(TimeUnit.NANOSECONDS))
+    }
+
+    private inner class OpenFile(private val fd: ParcelFileDescriptor) : OpenRegularFile {
+        override fun snapshot() = stamp(fd)
+        override fun sha256(expectedSize: Long) =
+            ParcelFileDescriptor.AutoCloseInputStream(ParcelFileDescriptor.dup(fd.fileDescriptor)).use {
+                streamSha256(it, expectedSize, signal::throwIfCanceled)
+            }
     }
 
     override fun digest(entry: InventoryEntry): String? = read(entry) {
@@ -64,24 +84,17 @@ class AndroidAnalysisReader(
         open(entry).use { fd ->
             val before = stamp(fd) ?: return@use null
             if (before.size != entry.sizeBytes) return@use null
-            val hash = ParcelFileDescriptor.AutoCloseInputStream(ParcelFileDescriptor.dup(fd.fileDescriptor)).use {
-                streamSha256(it, before.size, signal::throwIfCanceled)
-            }
+            val hash = OpenFile(fd).sha256(before.size)
             if (hash == null || before != stamp(fd)) return@use null
-            hashed[entry.id] = before
             hash
         }
     }
 
-    override fun independentPair(candidate: InventoryEntry, keeper: InventoryEntry): FilePair? = read(candidate) {
+    override fun independentPair(candidate: InventoryEntry, keeper: InventoryEntry, expectedSha: String): FilePair? = read(candidate) {
         if (!trusted(candidate) || !trusted(keeper)) return@read null
         open(candidate).use { first ->
-            open(keeper).use second@{ second ->
-                val a = stamp(first) ?: return@second null
-                val b = stamp(second) ?: return@second null
-                if (hashed[candidate.id] != a || hashed[keeper.id] != b ||
-                    identityRelation(candidate, keeper, a.file, b.file) != IdentityRelation.INDEPENDENT) return@second null
-                FilePair(a.file, b.file)
+            open(keeper).use { second ->
+                confirmOpenCopies(candidate, keeper, expectedSha, OpenFile(first), OpenFile(second))
             }
         }
     }
@@ -94,20 +107,31 @@ class AndroidAnalysisReader(
         } finally { bitmap.recycle() }
     }
 
-    fun thumbnail(entry: InventoryEntry, maxSide: Int): Bitmap? = read(entry) {
-        require(maxSide in 16..1024)
+    fun preview(entry: InventoryEntry): Bitmap? = read(entry) {
+        if (entry.id.kind == SourceKind.PREVIEW_CACHE) return@read null
+        open(entry).use { fd ->
+            val current = stamp(fd) ?: return@use null
+            LocalPreviews(app).preview(entry, current) { decodeThumbnail(fd, 512) }
+        }
+    }
+
+    private fun thumbnail(entry: InventoryEntry, maxSide: Int): Bitmap? = read(entry) {
         open(entry).use { fd ->
             if (stamp(fd) == null) return@use null
-            val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeFileDescriptor(fd.fileDescriptor, null, options)
-            if (options.outWidth !in 1..100_000 || options.outHeight !in 1..100_000) return@use null
-            options.inSampleSize = 1
-            while (maxOf(options.outWidth, options.outHeight) / options.inSampleSize > maxSide)
-                options.inSampleSize *= 2
-            options.inJustDecodeBounds = false
-            signal.throwIfCanceled()
-            BitmapFactory.decodeFileDescriptor(fd.fileDescriptor, null, options)
+            decodeThumbnail(fd, maxSide)
         }
+    }
+
+    private fun decodeThumbnail(fd: ParcelFileDescriptor, maxSide: Int): Bitmap? {
+        val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFileDescriptor(fd.fileDescriptor, null, options)
+        if (options.outWidth !in 1..100_000 || options.outHeight !in 1..100_000) return null
+        options.inSampleSize = 1
+        while (maxOf(options.outWidth, options.outHeight) / options.inSampleSize > maxSide)
+            options.inSampleSize *= 2
+        options.inJustDecodeBounds = false
+        signal.throwIfCanceled()
+        return BitmapFactory.decodeFileDescriptor(fd.fileDescriptor, null, options)
     }
 
     private fun signature(bitmap: Bitmap): ImageSignature {
@@ -135,16 +159,8 @@ class AndroidAnalysisReader(
     override fun validApk(entry: InventoryEntry): Boolean = read(entry) {
         if (!trusted(entry)) return@read false
         open(entry).use { fd ->
-            if (stamp(fd) == null) return@use false
-            // Some Android releases require a .apk suffix. Only use the resolved path if it names this very descriptor.
-            val link = "/proc/self/fd/${fd.fd}"
-            val path = File(Os.readlink(link))
-            val source = if (path.isAbsolute && path.name.endsWith(".apk", true)) {
-                val actual = runCatching { Os.stat(path.path) }.getOrNull()
-                val opened = Os.fstat(fd.fileDescriptor)
-                if (actual?.st_dev == opened.st_dev && actual.st_ino == opened.st_ino) path.path else link
-            } else link
-            app.packageManager.getPackageArchiveInfo(source, 0)?.packageName?.isNotEmpty() == true
+            val before = stamp(fd) ?: return@use false
+            before.size == entry.sizeBytes && apkInspector.inspect(fd, before.size, signal) && before == stamp(fd)
         }
     } ?: false
 

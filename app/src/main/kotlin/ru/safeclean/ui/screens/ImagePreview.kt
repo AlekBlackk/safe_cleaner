@@ -15,7 +15,6 @@ import kotlinx.coroutines.asExecutor
 import kotlinx.coroutines.withContext
 import ru.safeclean.core.InventoryEntry
 import ru.safeclean.storage.AndroidAnalysisReader
-import ru.safeclean.storage.LocalPreviews
 import java.io.IOException
 
 @Composable
@@ -28,7 +27,7 @@ internal fun ImagePreview(entry: InventoryEntry, dismiss: () -> Unit) {
     LaunchedEffect(entry.id) {
         image = withContext(Dispatchers.IO) {
             try {
-                LocalPreviews(context).preview(entry) { AndroidAnalysisReader(context, signal).thumbnail(entry, 512) }
+                AndroidAnalysisReader(context, signal).preview(entry)
             } catch (_: IOException) { null }
               catch (_: SecurityException) { null }
               catch (_: OperationCanceledException) { null }

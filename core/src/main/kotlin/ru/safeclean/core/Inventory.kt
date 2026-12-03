@@ -37,7 +37,12 @@ data class InventoryResult(
     val skips: List<InventorySkip>,
     val cancelled: Boolean,
 ) {
-    val uniqueEntries: List<InventoryEntry> = entries.distinctBy { it.observationKey }
+    val uniqueEntries: List<InventoryEntry> = entries.groupBy { it.observationKey }.values.map { aliases ->
+        val selected = aliases.first()
+        val owner = aliases.filter { it.id.kind == SourceKind.MEDIA_STORE }
+            .mapNotNull { it.ownerPackage }.distinct().singleOrNull()
+        if (owner == selected.ownerPackage) selected else selected.copy(ownerPackage = owner)
+    }
 }
 
 /** Providers may fail after returning some rows. Attribute the failure to its own subtree. */

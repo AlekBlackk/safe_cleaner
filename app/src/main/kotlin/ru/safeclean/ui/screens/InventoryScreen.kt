@@ -18,6 +18,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import ru.safeclean.core.SkipReason
 import ru.safeclean.core.SafetyLevel
 import ru.safeclean.core.InventoryEntry
+import ru.safeclean.core.SourceKind
 import ru.safeclean.storage.SourceSelection
 import ru.safeclean.ui.components.formatBytes
 
@@ -104,7 +105,7 @@ internal fun InventoryScreen(model: InventoryViewModel, back: () -> Unit) {
                                     SafetyLevel.PROTECTED -> "Защищено"
                                 }
                                 Text("$level · ${finding.explanation}", style = MaterialTheme.typography.bodySmall)
-                                if (entry.mimeType?.startsWith("image/") == true)
+                                if (entry.mimeType?.startsWith("image/") == true && entry.id.kind != SourceKind.PREVIEW_CACHE)
                                     TextButton(onClick = { preview = entry }) { Text("Посмотреть изображение") }
                                 TextButton(onClick = { model.protect(entry) }) { Text("Добавить в исключения") }
                             }

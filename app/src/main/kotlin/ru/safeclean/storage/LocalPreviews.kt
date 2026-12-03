@@ -21,9 +21,8 @@ class LocalPreviews(context: Context) {
     private val previewName = Regex("[0-9a-f]{64}\\.png")
 
     /** Called when the user requests a preview. Scans only enumerate this reproducible output. */
-    fun preview(entry: InventoryEntry, render: () -> Bitmap?): Bitmap? {
-        if (entry.id.kind == SourceKind.PREVIEW_CACHE) return resolve(entry.id)?.let { BitmapFactory.decodeFile(it.path) }
-        val key = "${entry.id.kind}|${entry.id.uri}|${entry.sizeBytes}|${entry.modifiedMillis}"
+    internal fun preview(entry: InventoryEntry, current: FileStamp, render: () -> Bitmap?): Bitmap? {
+        val key = "${entry.id.kind}|${entry.id.uri}|$current"
         val name = MessageDigest.getInstance("SHA-256").digest(key.toByteArray()).joinToString("") { "%02x".format(it) }
         val target = File(directory, "$name.png")
         synchronized(writeLock) {

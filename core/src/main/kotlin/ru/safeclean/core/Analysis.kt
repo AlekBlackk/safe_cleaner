@@ -1,6 +1,7 @@
 package ru.safeclean.core
 
 import java.io.InputStream
+import java.io.OutputStream
 import java.security.MessageDigest
 import java.util.Locale
 
@@ -30,6 +31,26 @@ data class Finding(
 
 data class AnalysisResult(val findings: List<Finding>, val rulesVersion: Int)
 data class FilePair(val candidate: BackingFile, val keeper: BackingFile)
+data class FileStamp(val identity: BackingFile, val size: Long, val modifiedNs: Long, val changedNs: Long)
+
+/** Both handles stay open for the entire check, including the final stat of each file. */
+interface OpenRegularFile {
+    fun snapshot(): FileStamp?
+    fun sha256(expectedSize: Long): String?
+}
+
+fun confirmOpenCopies(
+    candidate: InventoryEntry, keeper: InventoryEntry, expectedSha: String,
+    first: OpenRegularFile, second: OpenRegularFile,
+): FilePair? {
+    val a = first.snapshot() ?: return null
+    val b = second.snapshot() ?: return null
+    if (a.size != candidate.sizeBytes || b.size != keeper.sizeBytes || a.size != b.size ||
+        identityRelation(candidate, keeper, a.identity, b.identity) != IdentityRelation.INDEPENDENT) return null
+    if (first.sha256(a.size) != expectedSha || second.sha256(b.size) != expectedSha) return null
+    if (a != first.snapshot() || b != second.snapshot()) return null
+    return FilePair(a.identity, b.identity)
+}
 data class ImageSignature(val gradient: Long, val red: Int, val green: Int, val blue: Int) {
     fun resembles(other: ImageSignature): Boolean =
         java.lang.Long.bitCount(gradient xor other.gradient) <= 5 &&
@@ -40,26 +61,35 @@ data class ImageSignature(val gradient: Long, val red: Int, val green: Int, val 
 interface AnalysisReader {
     fun digest(entry: InventoryEntry): String?
     /** The adapter must hold both trusted regular descriptors open while comparing identities. */
-    fun independentPair(candidate: InventoryEntry, keeper: InventoryEntry): FilePair?
+    fun independentPair(candidate: InventoryEntry, keeper: InventoryEntry, expectedSha: String): FilePair?
     fun image(entry: InventoryEntry): ImageSignature?
     fun validApk(entry: InventoryEntry): Boolean
     fun removedOwner(packageName: String): Boolean
 }
 
-fun streamSha256(stream: InputStream, expectedSize: Long, checkCancelled: () -> Unit): String? {
-    val digest = MessageDigest.getInstance("SHA-256")
+private fun readExactBytes(stream: InputStream, expectedSize: Long, checkCancelled: () -> Unit,
+                           consume: (ByteArray, Int) -> Unit): Boolean {
     val buffer = ByteArray(64 * 1024)
     var bytes = 0L
     while (true) {
         checkCancelled()
         val count = stream.read(buffer)
         if (count < 0) break
-        if (count == 0 || count > expectedSize - bytes) return null
-        digest.update(buffer, 0, count)
+        if (count == 0 || count > expectedSize - bytes) return false
+        consume(buffer, count)
         bytes += count
     }
-    return if (bytes == expectedSize) digest.digest().joinToString("") { "%02x".format(it) } else null
+    return bytes == expectedSize
 }
+
+fun streamSha256(stream: InputStream, expectedSize: Long, checkCancelled: () -> Unit): String? {
+    val digest = MessageDigest.getInstance("SHA-256")
+    val complete = readExactBytes(stream, expectedSize, checkCancelled) { bytes, count -> digest.update(bytes, 0, count) }
+    return if (complete) digest.digest().joinToString("") { "%02x".format(it) } else null
+}
+
+fun copyExactBytes(stream: InputStream, output: OutputStream, expectedSize: Long, checkCancelled: () -> Unit): Boolean =
+    readExactBytes(stream, expectedSize, checkCancelled) { bytes, count -> output.write(bytes, 0, count) }
 
 /** Match a path component, including the root of a volume, across overlapping local providers. */
 private fun covers(parent: String, child: String): Boolean {
@@ -151,9 +181,9 @@ class FileAnalyzer(private val reader: AnalysisReader) {
             entry.isDirectory -> Finding(entry, Category.UNKNOWN, SafetyLevel.PROTECTED, "Содержимое папки сохраняется.")
             old && (entry.mimeType == "application/vnd.android.package-archive" || entry.name.endsWith(".apk", true)) &&
                 reader.validApk(entry) -> review(Category.OLD_APK, "Android распознал установщик, который не менялся более ${rules.oldDays} дней.")
-            recognized && download && old -> review(Category.DOWNLOAD, "Файл находится в загрузках и не менялся более ${rules.oldDays} дней. Проверьте, нужен ли он.")
             entry.ownerPackage != null && download && reader.removedOwner(entry.ownerPackage) ->
                 review(Category.PACKAGE_REMNANT, "Владелец загрузки по MediaStore — ${entry.ownerPackage}. Android сохранил запись об удалённом пакете. Проверьте содержимое вручную.")
+            recognized && download && old -> review(Category.DOWNLOAD, "Файл находится в загрузках и не менялся более ${rules.oldDays} дней. Проверьте, нужен ли он.")
             recognized && (entry.sizeBytes ?: 0) >= rules.largeBytes -> review(Category.LARGE, "Файл занимает много места. Решение принимает владелец.")
             else -> Finding(entry, Category.UNKNOWN, SafetyLevel.PROTECTED, "Назначение или необходимость очистки не подтверждены.")
         }
@@ -179,8 +209,8 @@ class FileAnalyzer(private val reader: AnalysisReader) {
                     checkCancelled()
                     if (candidate == keeper) continue
                     if (findings.getValue(candidate.observationKey).category == Category.PROTECTED) continue
-                    val pair = verifiedPair(candidate, keeper)
-                    if (pair == null || protected.any { it != keeper && verifiedPair(candidate, it) == null }) {
+                    val pair = verifiedPair(candidate, keeper, sha)
+                    if (pair == null || protected.any { it != keeper && verifiedPair(candidate, it, sha) == null }) {
                         findings[candidate.observationKey] = Finding(candidate, Category.PROTECTED, SafetyLevel.PROTECTED,
                             "Содержимое совпало. Независимость от сохраняемых файлов не подтверждена.")
                         continue
@@ -198,8 +228,8 @@ class FileAnalyzer(private val reader: AnalysisReader) {
         }
     }
 
-    private fun verifiedPair(candidate: InventoryEntry, keeper: InventoryEntry): FilePair? =
-        reader.independentPair(candidate, keeper)?.takeIf {
+    private fun verifiedPair(candidate: InventoryEntry, keeper: InventoryEntry, sha: String): FilePair? =
+        reader.independentPair(candidate, keeper, sha)?.takeIf {
             identityRelation(candidate, keeper, it.candidate, it.keeper) == IdentityRelation.INDEPENDENT
         }
 

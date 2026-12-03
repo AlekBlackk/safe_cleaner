@@ -24,7 +24,7 @@ class AnalysisTest {
             hashed += entry.id
             return content[entry.id]
         }
-        override fun independentPair(candidate: InventoryEntry, keeper: InventoryEntry): FilePair? {
+        override fun independentPair(candidate: InventoryEntry, keeper: InventoryEntry, expectedSha: String): FilePair? {
             return FilePair(backing[candidate.id] ?: return null, backing[keeper.id] ?: return null)
         }
         override fun image(entry: InventoryEntry) = images[entry.id]
@@ -60,6 +60,53 @@ class AnalysisTest {
         val files = listOf(entry("a/one"), entry("b/one"))
         files.forEach { reader.content[it.id] = "same" }
         assertTrue(analyze(files).all { it.duplicate == null && it.level == SafetyLevel.PROTECTED })
+    }
+
+    @Test fun staleDigestAndSameSecondWriteDuringThePairedReadFailClosed() {
+        val first = entry("a", size = 3)
+        val second = entry("b", size = 3)
+        class File(inode: Long) : OpenRegularFile {
+            var bytes = "abc"
+            var stamp = FileStamp(BackingFile(7, inode), 3, 1_000_000_001, 2_000_000_001)
+            var afterHash = {}
+            override fun snapshot() = stamp
+            override fun sha256(expectedSize: Long) = streamSha256(bytes.byteInputStream(), expectedSize) {}.also { afterHash() }
+        }
+        val a = File(1)
+        val b = File(2)
+        val expected = a.sha256(3)!!
+        assertNotNull(confirmOpenCopies(first, second, expected, a, b))
+        a.bytes = "xyz"
+        assertNull(confirmOpenCopies(first, second, expected, a, b))
+        a.bytes = "abc"
+        b.afterHash = { a.stamp = a.stamp.copy(changedNs = a.stamp.changedNs + 1) }
+        assertNull(confirmOpenCopies(first, second, expected, a, b))
+    }
+
+    @Test fun mediaOwnerSurvivesBothOrdersOfConfirmedSafOverlap() {
+        val saf = entry("Download/old-item", "application/octet-stream")
+        val media = saf.copy(id = ObjectId(SourceKind.MEDIA_STORE, "content://media/1"), ownerPackage = "vendor.removed")
+        reader.removed += "vendor.removed"
+        for (aliases in listOf(listOf(saf, media), listOf(media, saf))) {
+            val only = analyze(aliases).single()
+            assertEquals(Category.PACKAGE_REMNANT, only.category)
+            assertEquals("vendor.removed", only.entry.ownerPackage)
+            assertEquals(aliases.first().id, only.entry.id)
+        }
+        val conflicting = media.copy(id = ObjectId(SourceKind.MEDIA_STORE, "content://media/2"), ownerPackage = "other.owner")
+        assertNull(analyze(listOf(saf, media, conflicting)).single().entry.ownerPackage)
+    }
+
+    @Test fun archiveInspectionCopyRejectsTooShortAndNeverWritesPastDeclaredSize() {
+        val output = java.io.ByteArrayOutputStream()
+        val contents = ByteArray(150_000)
+        assertFalse(copyExactBytes(contents.inputStream(), output, 70_000) {})
+        assertTrue(output.size() <= 70_000)
+        output.reset()
+        assertFalse(copyExactBytes(contents.inputStream(), output, 150_001) {})
+        output.reset()
+        assertTrue(copyExactBytes(contents.inputStream(), output, contents.size.toLong()) {})
+        assertArrayEquals(contents, output.toByteArray())
     }
 
     @Test fun aliasOfASecondProtectedFileCannotBecomeAnActionableCopy() {
