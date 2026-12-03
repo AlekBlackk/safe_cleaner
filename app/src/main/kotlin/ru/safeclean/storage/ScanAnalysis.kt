@@ -16,10 +16,13 @@ class ScanAnalysis(context: Context) {
         scopes: List<AccessScope>, signal: CancellationSignal,
         includeApps: Boolean = true, onProgress: (Int) -> Unit = {},
     ): ScanReport {
-        val inventory = InventoryScanner(app).scan(scopes + LocalPreviews(app).scope, signal, onProgress)
+        val cache = LocalPreviews(app).scope
+        val inventory = InventoryScanner(app).scan(scopes + cache, signal, onProgress)
         if (inventory.cancelled) return ScanReport(inventory, null, null)
         val skips = inventory.skips.toMutableList()
         return try {
+            if (!ApkInspector(app).reclaimScratch())
+                skips += InventorySkip(cache, cache.uri, SkipReason.READ_FAILURE)
             val policy = ScanPolicy(app)
             val rules = policy.rules()
             val now = System.currentTimeMillis()

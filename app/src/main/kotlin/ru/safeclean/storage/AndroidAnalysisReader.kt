@@ -62,7 +62,7 @@ class AndroidAnalysisReader(
         if (Build.VERSION.SDK_INT >= 27)
             return FileStamp(identity, stat.st_size, stat.st_mtim.tv_sec * 1_000_000_000L + stat.st_mtim.tv_nsec,
                 stat.st_ctim.tv_sec * 1_000_000_000L + stat.st_ctim.tv_nsec)
-        // API 26 exposes second precision in StructStat. Read the bound Linux descriptor attributes.
+        // API 26 exposes seconds in StructStat. The Unix attributes retain subsecond precision.
         val times = try {
             Files.readAttributes(File("/proc/self/fd/${fd.fd}").toPath(), "unix:lastModifiedTime,ctime")
         } catch (_: UnsupportedOperationException) { return null }
