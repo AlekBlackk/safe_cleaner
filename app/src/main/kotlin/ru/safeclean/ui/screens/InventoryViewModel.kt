@@ -26,6 +26,7 @@ import ru.safeclean.core.SourceKind
 import ru.safeclean.core.ObjectId
 import ru.safeclean.persistence.SafeCleanDatabase.Action
 import ru.safeclean.persistence.ScanPolicy
+import ru.safeclean.storage.ApplicationUsage
 import ru.safeclean.storage.AppsReport
 import ru.safeclean.storage.ScanPhase
 import ru.safeclean.storage.ScanAnalysis
@@ -78,6 +79,14 @@ internal class InventoryViewModel(application: Application) : AndroidViewModel(a
 
     fun refreshSourceAccess() {
         current.update { it.copy(fullMediaAccess = sources.fullMediaAccess(), unavailableTrees = sources.unavailableTrees()) }
+    }
+
+    fun hasApplicationUsageAccess() = ApplicationUsage(getApplication()).hasAccess()
+
+    suspend fun readApplicationUsage(signal: CancellationSignal) = withContext(Dispatchers.IO) {
+        val app = getApplication<Application>()
+        val age = ScanPolicy(app).rules().oldDays
+        ApplicationUsage(app).read(signal, age, System.currentTimeMillis())
     }
 
     fun refreshPolicy() {

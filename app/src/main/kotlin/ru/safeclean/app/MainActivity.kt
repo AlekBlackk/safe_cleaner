@@ -196,7 +196,7 @@ class MainActivity : ComponentActivity() {
                                             Destination.OVERVIEW -> OverviewScreen(volume, overview::refresh, selection,
                                                 { navigate(Destination.MEMORY) }, { page = "sources-overview" },
                                                 { focusCategory = null; page = "inventory" }, check)
-                                            Destination.MEMORY -> MemoryScreen(volume, selection,
+                                            Destination.MEMORY -> MemoryScreen(volume, selection, inventory,
                                                 { focusCategory = it; page = "inventory" }, check)
                                             Destination.HISTORY -> CleanupHistory(
                                                 cleanup, originalAccess, openOriginalPermission, inventory::restore,

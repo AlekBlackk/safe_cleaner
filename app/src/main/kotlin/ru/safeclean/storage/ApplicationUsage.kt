@@ -16,10 +16,14 @@ data class AppUsage(
 data class AppsReport(val usageAccess: Boolean, val apps: List<AppUsage>)
 
 internal class ApplicationUsage(private val app: Context) {
-    fun read(signal: CancellationSignal, oldDays: Int, now: Long): AppsReport {
+    fun hasAccess(): Boolean {
         val ops = app.getSystemService(AppOpsManager::class.java)
-        val allowed = ops.checkOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), app.packageName) ==
+        return ops.checkOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), app.packageName) ==
             AppOpsManager.MODE_ALLOWED
+    }
+
+    fun read(signal: CancellationSignal, oldDays: Int, now: Long): AppsReport {
+        val allowed = hasAccess()
         val lastUse = if (!allowed) emptyMap() else {
             val manager = app.getSystemService(UsageStatsManager::class.java)
             try {
