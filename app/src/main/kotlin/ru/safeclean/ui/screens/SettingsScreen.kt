@@ -56,6 +56,7 @@ internal fun SettingsScreen(theme: String, onTheme: (String) -> Unit, model: Inv
                 Text("Папки и медиатека", Modifier.weight(1f))
                 AppIcon(Glyph.NEXT)
             }
+            BackgroundSettings()
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Исключения", style = MaterialTheme.typography.titleLarge)
                 when {

@@ -6,14 +6,14 @@ import ru.safeclean.core.*
 class ScanPolicy(context: Context) {
     private val dao = SafeCleanDatabase.open(context).policy()
 
-    fun rules(): AnalysisRules {
+    fun rules(installDefaults: Boolean = true): AnalysisRules {
         val defaults = AnalysisRules()
-        dao.installRules(SafeCleanDatabase.Rules().apply {
+        if (installDefaults) dao.installRules(SafeCleanDatabase.Rules().apply {
             version = defaults.version
             oldDays = defaults.oldDays
             largeBytes = defaults.largeBytes
         })
-        val latest = dao.latestRules()
+        val latest = dao.latestRules() ?: return defaults
         return AnalysisRules(latest.version, latest.oldDays, latest.largeBytes)
     }
 

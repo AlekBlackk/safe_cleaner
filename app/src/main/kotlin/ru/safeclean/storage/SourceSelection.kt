@@ -51,6 +51,28 @@ class SourceSelection(private val context: Context) {
         it == "android.permission.READ_MEDIA_VISUAL_USER_SELECTED"
     }.all { context.checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED }
 
+    internal fun backgroundSources(): BackgroundSources {
+        val selected = scopes()
+        val unavailable = unavailableTrees()
+        val mediaPermissions = if (selected.any { it.kind == SourceKind.MEDIA_STORE })
+            mediaPermissions().filter { context.checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED }.toSet()
+            else emptySet()
+        val selectedVisuals = Build.VERSION.SDK_INT >= 34 &&
+            Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED in mediaPermissions
+        val readable = selected.filter { scope ->
+            when (scope.kind) {
+                SourceKind.SAF -> scope.uri !in unavailable
+                SourceKind.MEDIA_STORE -> {
+                    val permission = mediaReadPermission(Uri.parse(scope.uri))
+                    permission in mediaPermissions || selectedVisuals &&
+                        permission != Manifest.permission.READ_MEDIA_AUDIO
+                }
+                SourceKind.PREVIEW_CACHE -> false
+            }
+        }
+        return BackgroundSources(selected, readable, mediaPermissions, originalMediaAccess())
+    }
+
     fun originalMediaAccess(): Boolean = Build.VERSION.SDK_INT >= 30 &&
         context.checkSelfPermission(Manifest.permission.ACCESS_MEDIA_LOCATION) == PackageManager.PERMISSION_GRANTED
 
@@ -66,3 +88,10 @@ class SourceSelection(private val context: Context) {
         }
     }
 }
+
+internal data class BackgroundSources(
+    val selected: List<AccessScope>,
+    val readable: List<AccessScope>,
+    val mediaPermissions: Set<String>,
+    val originalMediaAccess: Boolean,
+)

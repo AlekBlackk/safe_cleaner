@@ -114,12 +114,7 @@ class InventoryScanner(context: Context) {
 
         fun media(collect: (InventoryEntry) -> Unit) {
             val collection = Uri.parse(scope.uri)
-            val permission = when {
-                Build.VERSION.SDK_INT < 33 -> Manifest.permission.READ_EXTERNAL_STORAGE
-                "images" in collection.pathSegments -> Manifest.permission.READ_MEDIA_IMAGES
-                "video" in collection.pathSegments -> Manifest.permission.READ_MEDIA_VIDEO
-                else -> Manifest.permission.READ_MEDIA_AUDIO
-            }
+            val permission = mediaReadPermission(collection)
             val limited = app.checkSelfPermission(permission) != PackageManager.PERMISSION_GRANTED
             val columns = mutableListOf(Media._ID, Media.DISPLAY_NAME, Media.MIME_TYPE, Media.SIZE, Media.DATE_MODIFIED)
             if (Build.VERSION.SDK_INT >= 29) columns.addAll(listOf(Media.VOLUME_NAME, Media.RELATIVE_PATH))
@@ -169,4 +164,11 @@ class InventoryScanner(context: Context) {
             extras.getString(DocumentsContract.EXTRA_ERROR) != null
         fun Cursor.number(index: Int): Long? = if (isNull(index)) null else getLong(index).takeIf { it >= 0 }
     }
+}
+
+internal fun mediaReadPermission(collection: Uri): String = when {
+    Build.VERSION.SDK_INT < 33 -> Manifest.permission.READ_EXTERNAL_STORAGE
+    "images" in collection.pathSegments -> Manifest.permission.READ_MEDIA_IMAGES
+    "video" in collection.pathSegments -> Manifest.permission.READ_MEDIA_VIDEO
+    else -> Manifest.permission.READ_MEDIA_AUDIO
 }

@@ -28,6 +28,7 @@ kotlin { jvmToolchain(17) }
 
 dependencies {
     implementation(libs.room.runtime)
+    implementation(libs.work.runtime)
     annotationProcessor(libs.room.compiler)
     implementation(project(":core"))
     implementation(platform(libs.compose.bom))
@@ -36,5 +37,7 @@ dependencies {
     implementation(libs.lifecycle.runtime.compose)
     implementation(libs.lifecycle.viewmodel.ktx)
     androidTestImplementation(libs.junit)
+    androidTestImplementation(libs.work.testing)
+    testImplementation(libs.junit)
     androidTestImplementation(libs.androidx.test.runner)
 }

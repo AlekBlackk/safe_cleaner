@@ -26,6 +26,7 @@ class AndroidAnalysisReader(
     private val app: Context, private val signal: CancellationSignal,
     private val skips: MutableList<InventorySkip> = mutableListOf(),
     private val requireOriginalMedia: Boolean = false,
+    private val inspectApks: Boolean = true,
 ) : AnalysisReader {
     private val trustedAuthorities = mutableMapOf<String, Boolean>()
     private val knownOwners = mutableMapOf<String, Boolean>()
@@ -186,7 +187,7 @@ class AndroidAnalysisReader(
     }
 
     override fun validApk(entry: InventoryEntry): Boolean = read(entry) {
-        if (!trusted(entry)) return@read false
+        if (!inspectApks || !trusted(entry)) return@read false
         open(entry).use { fd ->
             val before = stamp(fd) ?: return@use false
             before.size == entry.sizeBytes && apkInspector.inspect(fd, before.size, signal) && before == stamp(fd)

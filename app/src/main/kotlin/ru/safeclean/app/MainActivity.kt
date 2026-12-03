@@ -2,6 +2,7 @@ package ru.safeclean.app
 
 import android.Manifest
 import android.app.Activity
+import android.content.Intent
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -24,6 +25,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import ru.safeclean.background.BackgroundChecks
+import ru.safeclean.background.BackgroundNotifications
 import ru.safeclean.core.Category
 import ru.safeclean.ui.components.AppIcon
 import ru.safeclean.ui.components.Glyph
@@ -37,10 +40,19 @@ private enum class Destination(val title: String, val icon: Glyph) {
 class MainActivity : ComponentActivity() {
     private val overview: OverviewViewModel by viewModels()
     private val inventory: InventoryViewModel by viewModels()
+    private var openRecommendations by mutableStateOf(false)
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        if (intent.action == BackgroundNotifications.OPEN_RECOMMENDATIONS) openRecommendations = true
+    }
 
     @OptIn(ExperimentalMaterial3Api::class)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        openRecommendations = savedInstanceState == null &&
+            intent.action == BackgroundNotifications.OPEN_RECOMMENDATIONS
+        BackgroundChecks(this).reconcile()
         enableEdgeToEdge()
         val preferences = getSharedPreferences("appearance", MODE_PRIVATE)
         setContent {
@@ -63,6 +75,14 @@ class MainActivity : ComponentActivity() {
                 var page by rememberSaveable { mutableStateOf("") }
                 var focusCategory by rememberSaveable { mutableStateOf<Category?>(null) }
                 var historyFromWorkflow by rememberSaveable { mutableStateOf(false) }
+                LaunchedEffect(openRecommendations, cleanup.busy) {
+                    if (openRecommendations && !cleanup.busy) {
+                        destination = Destination.OVERVIEW
+                        page = ""
+                        historyFromWorkflow = false
+                        openRecommendations = false
+                    }
+                }
                 val screens = rememberSaveableStateHolder()
                 var originalAccess by remember { mutableStateOf(inventory.originalMediaAccess()) }
                 val requestOriginals = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { allowed ->
