@@ -17,6 +17,9 @@ import ru.safeclean.core.Category
 import ru.safeclean.ui.components.CategoryMap
 import ru.safeclean.ui.components.MapSegment
 import ru.safeclean.ui.components.formatBytes
+import java.text.DateFormat
+import java.util.Date
+import java.util.Locale
 
 internal fun Category.label() = when (this) {
     Category.PREVIEW_CACHE -> "Эскизы SafeClean"
@@ -74,7 +77,7 @@ internal fun MemoryScreen(
                 } else {
                     val known = entries.sumOf { it.entry.sizeBytes ?: 0L }
                     val unknown = entries.count { !it.entry.isDirectory && it.entry.sizeBytes == null }
-                    Text("Известный объём · ${formatBytes(known)}")
+                    if (entries.any { it.entry.sizeBytes != null }) Text("Известный объём · ${formatBytes(known)}")
                     if (unknown > 0) Text("Файлы без известного размера: $unknown")
                     if (state.result?.cancelled == true || state.result?.skips?.isNotEmpty() == true)
                         Text("Карта построена по частичному результату.")
@@ -85,7 +88,8 @@ internal fun MemoryScreen(
                             2 -> lerp(colors.primary, colors.surface, 0.50f)
                             else -> colors.outlineVariant
                         }
-                        MapSegment(category.label(), findings.sumOf { it.entry.sizeBytes ?: 0L }, color)
+                        val sizes = findings.mapNotNull { it.entry.sizeBytes }
+                        MapSegment(category.label(), sizes.takeIf { it.isNotEmpty() }?.sum(), color)
                     }) { index -> openCategory(groups[index].first) }
                 }
             }
@@ -111,7 +115,8 @@ internal fun MemoryScreen(
                         info.sizeBytes?.let { Text("Размер · ${formatBytes(it)}") }
                         info.cacheBytes?.let { Text("Кэш · ${formatBytes(it)}") }
                         info.lastUsedMillis?.let {
-                            Text("Последнее использование · ${java.text.DateFormat.getDateInstance().format(java.util.Date(it))}")
+                            val date = DateFormat.getDateInstance(DateFormat.MEDIUM, Locale.forLanguageTag("ru-RU")).format(Date(it))
+                            Text("Последнее использование · $date")
                         }
                         if (info.unused) Text("Давно не использовалось")
                     }

@@ -16,6 +16,7 @@ import ru.safeclean.ui.components.StorageGauge
 import ru.safeclean.ui.components.formatBytes
 import java.text.DateFormat
 import java.util.Date
+import java.util.Locale
 
 @Composable
 internal fun OverviewScreen(
@@ -78,7 +79,9 @@ internal fun OverviewScreen(
                     }
                 }
                 state.lastCompletedMillis?.let {
-                    Text("Последняя проверка · ${DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(it))}",
+                    val date = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT, Locale.forLanguageTag("ru-RU"))
+                        .format(Date(it))
+                    Text("Последняя проверка · $date",
                         color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
                 }
             }

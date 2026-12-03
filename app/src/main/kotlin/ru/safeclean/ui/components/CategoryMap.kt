@@ -15,18 +15,19 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.dp
 
-internal data class MapSegment(val title: String, val size: Long, val color: Color)
+internal data class MapSegment(val title: String, val size: Long?, val color: Color)
 
 @Composable
 internal fun CategoryMap(segments: List<MapSegment>, onSelect: ((Int) -> Unit)? = null) {
-    val total = segments.sumOf { it.size.toDouble() }
+    val total = segments.sumOf { it.size?.toDouble() ?: 0.0 }
     if (total > 0) {
         Row(Modifier.fillMaxWidth().height(if (onSelect == null) 15.dp else 48.dp)
             .clip(RoundedCornerShape(8.dp)).clearAndSetSemantics { }, verticalAlignment = Alignment.CenterVertically) {
             for ((index, segment) in segments.withIndex()) {
-                if (segment.size <= 0) continue
+                val bytes = segment.size ?: continue
+                if (bytes <= 0) continue
                 val click = if (onSelect != null) Modifier.clickable { onSelect(index) } else Modifier
-                Box(Modifier.weight((segment.size / total).toFloat()).fillMaxHeight().then(click),
+                Box(Modifier.weight((bytes / total).toFloat()).fillMaxHeight().then(click),
                     contentAlignment = Alignment.Center) {
                     Surface(color = segment.color, modifier = Modifier.fillMaxWidth().height(15.dp), content = {})
                 }
@@ -39,7 +40,7 @@ internal fun CategoryMap(segments: List<MapSegment>, onSelect: ((Int) -> Unit)? 
             horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
             Surface(color = segment.color, shape = RoundedCornerShape(4.dp), modifier = Modifier.size(12.dp), content = {})
             Text(segment.title, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-            Text(formatBytes(segment.size), style = MaterialTheme.typography.labelLarge)
+            Text(segment.size?.let(::formatBytes) ?: "Размер неизвестен", style = MaterialTheme.typography.labelLarge)
             if (onSelect != null) AppIcon(Glyph.NEXT)
         }
     }
