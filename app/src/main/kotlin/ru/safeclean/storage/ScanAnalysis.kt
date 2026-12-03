@@ -19,9 +19,11 @@ class ScanAnalysis(context: Context) {
         background: Boolean = false, onPhase: (ScanPhase) -> Unit = {}, onProgress: (Int) -> Unit = {},
     ): ScanReport {
         val cache = if (background) null else LocalPreviews(app).scope
-        // Prefer the reversible MediaStore route for locally indexed files seen through both providers.
+        val originalMediaAccess = SourceSelection(app).originalMediaAccess()
+        // Prefer the reversible MediaStore route only when it can supply the original bytes.
         onPhase(ScanPhase.LISTING)
-        val ordered = scopes.sortedBy { it.kind != SourceKind.MEDIA_STORE }
+        val preferred = if (originalMediaAccess) SourceKind.MEDIA_STORE else SourceKind.SAF
+        val ordered = scopes.sortedBy { it.kind != preferred }
         val inventory = InventoryScanner(app).scan(ordered + listOfNotNull(cache), signal, onProgress)
         if (inventory.cancelled) return ScanReport(inventory, null, null)
         val skips = inventory.skips.toMutableList()
@@ -33,7 +35,7 @@ class ScanAnalysis(context: Context) {
             val rules = policy.rules(installDefaults = !background)
             val now = System.currentTimeMillis()
             val reader = AndroidAnalysisReader(app, signal, skips,
-                requireOriginalMedia = SourceSelection(app).originalMediaAccess(), inspectApks = !background)
+                requireOriginalMedia = originalMediaAccess, inspectApks = !background)
             val analysis = FileAnalyzer(reader).analyze(
                 inventory, policy.exclusions(), rules, now, signal::throwIfCanceled)
             val withSnapshots = if (background) analysis else analysis.copy(findings = analysis.findings.map { finding ->

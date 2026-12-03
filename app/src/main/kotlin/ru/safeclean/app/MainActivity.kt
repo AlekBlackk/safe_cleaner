@@ -91,7 +91,7 @@ class MainActivity : ComponentActivity() {
                     if (allowed && destination == Destination.HISTORY) inventory.refreshJournal()
                 }
                 val openOriginalPermission: () -> Unit = {
-                    if (Build.VERSION.SDK_INT >= 30) requestOriginals.launch(Manifest.permission.ACCESS_MEDIA_LOCATION)
+                    if (Build.VERSION.SDK_INT >= 29) requestOriginals.launch(Manifest.permission.ACCESS_MEDIA_LOCATION)
                 }
                 val authorization = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) {
                     inventory.authorizationResult(it.resultCode == Activity.RESULT_OK)

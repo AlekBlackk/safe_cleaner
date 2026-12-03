@@ -1,15 +1,4 @@
 <resources>
     <string name="app_name">SafeClean</string>
-    <string name="overview">Обзор</string>
-    <string name="internal_storage">Внутренняя память</string>
-    <string name="available">свободно</string>
-    <string name="used">Занято</string>
-    <string name="total">Всего</string>
     <string name="used_percent">%1$d%% занято</string>
-    <string name="first_scan">Проверок пока не было</string>
-    <string name="scope">Область сканирования</string>
-    <string name="no_sources">Папки ещё не выбраны</string>
-    <string name="refresh">Обновить показатели</string>
-    <string name="loading">Читаем объём хранилища…</string>
-    <string name="read_error">Не удалось прочитать объём хранилища</string>
 </resources>

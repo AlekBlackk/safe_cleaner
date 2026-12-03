@@ -1,0 +1,7 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <provider android:name="ru.safeclean.storage.InventoryFixtureProvider"
+            android:authorities="ru.safeclean.app.test.inventory"
+            android:exported="true" />
+    </application>
+</manifest>

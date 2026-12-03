@@ -73,7 +73,7 @@ class SourceSelection(private val context: Context) {
         return BackgroundSources(selected, readable, mediaPermissions, originalMediaAccess())
     }
 
-    fun originalMediaAccess(): Boolean = Build.VERSION.SDK_INT >= 30 &&
+    fun originalMediaAccess(): Boolean = Build.VERSION.SDK_INT >= 29 &&
         context.checkSelfPermission(Manifest.permission.ACCESS_MEDIA_LOCATION) == PackageManager.PERMISSION_GRANTED
 
     companion object {

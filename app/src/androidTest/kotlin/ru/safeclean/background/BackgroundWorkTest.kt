@@ -1,6 +1,7 @@
 package ru.safeclean.background
 
 import android.content.Context
+import android.content.SharedPreferences
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.work.Configuration
 import androidx.work.WorkInfo
@@ -8,6 +9,7 @@ import androidx.work.WorkManager
 import androidx.work.testing.WorkManagerTestInitHelper
 import org.junit.Assert.*
 import org.junit.Test
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
 class BackgroundWorkTest {
@@ -40,8 +42,17 @@ class BackgroundWorkTest {
             assertTrue(scheduled.constraints.requiresStorageNotLow())
             assertFalse(checks.status().unavailable)
 
-            checkNotNull(WorkManagerTestInitHelper.getTestDriver(context)).setAllConstraintsMet(scheduled.id)
-            assertTrue(checks.status().unavailable)
+            val observed = CountDownLatch(1)
+            val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+                if (key == "unavailable" && checks.status().unavailable) observed.countDown()
+            }
+            checks.preferences.registerOnSharedPreferenceChangeListener(listener)
+            try {
+                checkNotNull(WorkManagerTestInitHelper.getTestDriver(context)).setAllConstraintsMet(scheduled.id)
+                assertTrue("The worker should record the missing source", observed.await(10, TimeUnit.SECONDS))
+            } finally {
+                checks.preferences.unregisterOnSharedPreferenceChangeListener(listener)
+            }
             assertEquals(0L, checks.status().completedAt)
 
             checks.setEnabled(false)

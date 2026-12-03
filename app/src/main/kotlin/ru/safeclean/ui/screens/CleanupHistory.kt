@@ -21,6 +21,7 @@ import ru.safeclean.core.SourceKind
 import ru.safeclean.persistence.SafeCleanDatabase.Action
 import ru.safeclean.storage.CleanupItem
 import ru.safeclean.storage.CleanupKind
+import ru.safeclean.storage.isRestorableTrash
 import ru.safeclean.ui.components.formatBytes
 import ru.safeclean.ui.components.displayName
 import java.text.DateFormat
@@ -83,10 +84,7 @@ internal fun CleanupHistory(
     val trash = state.history.filter {
         it.status in setOf(CleanupOutcome.SUCCESS.name, CleanupOutcome.STATE_OBSERVED.name) &&
             it.kind in setOf(CleanupKind.TRASH.name, CleanupKind.RESTORE.name)
-    }.distinctBy { it.uri }.filter {
-        it.kind == CleanupKind.TRASH.name && it.status == CleanupOutcome.SUCCESS.name &&
-            (it.expiresMillis ?: Long.MAX_VALUE) > System.currentTimeMillis()
-    }
+    }.distinctBy { it.uri }.filter { it.isRestorableTrash() }
     val rows = if (showTrash) trash else state.history
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         LazyColumn(Modifier.widthIn(max = 660.dp).fillMaxSize(),

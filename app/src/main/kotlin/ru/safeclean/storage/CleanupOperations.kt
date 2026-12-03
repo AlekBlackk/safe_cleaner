@@ -17,6 +17,11 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 internal enum class CleanupKind { TRASH, CLEAR_PREVIEW, RESTORE }
 
+internal fun Action.isRestorableTrash(now: Long = System.currentTimeMillis()): Boolean =
+    kind == CleanupKind.TRASH.name &&
+        (status == CleanupOutcome.SUCCESS.name || status == CleanupOutcome.STATE_OBSERVED.name) &&
+        evidence != null && (expiresMillis ?: Long.MAX_VALUE) > now
+
 internal data class CleanupItem(
     val finding: Finding,
     val kind: CleanupKind,
@@ -92,7 +97,7 @@ internal class CleanupOperations(
     }
 
     fun prepareRestore(original: Action): PendingCleanup {
-        require(original.kind == CleanupKind.TRASH.name && original.status == CleanupOutcome.SUCCESS.name)
+        require(original.isRestorableTrash())
         val evidence = decode(original)
         val uri = Uri.parse(original.uri)
         val expected = evidence?.takeIf { it.row.trashed && originalMediaAccess() && media.canTarget(uri) }

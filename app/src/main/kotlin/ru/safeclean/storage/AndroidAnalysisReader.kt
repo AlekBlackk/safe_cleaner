@@ -104,7 +104,11 @@ class AndroidAnalysisReader(
 
     override fun digest(entry: InventoryEntry): String? = contentSnapshot(entry)?.sha256
 
+    private fun canReadOriginal(entry: InventoryEntry): Boolean =
+        entry.id.kind != SourceKind.MEDIA_STORE || Build.VERSION.SDK_INT < 29 || requireOriginalMedia
+
     internal fun contentSnapshot(entry: InventoryEntry): ContentSnapshot? = read(entry) {
+        if (!canReadOriginal(entry)) return@read null
         if (entry.id.kind != SourceKind.PREVIEW_CACHE && !trusted(entry)) return@read null
         open(entry).use { fd ->
             val before = stamp(fd) ?: return@use null
@@ -116,6 +120,7 @@ class AndroidAnalysisReader(
     }
 
     override fun independentPair(candidate: InventoryEntry, keeper: InventoryEntry, expectedSha: String): FilePair? = read(candidate) {
+        if (!canReadOriginal(candidate) || !canReadOriginal(keeper)) return@read null
         if (!trusted(candidate) || !trusted(keeper)) return@read null
         open(candidate).use { first ->
             open(keeper).use { second ->

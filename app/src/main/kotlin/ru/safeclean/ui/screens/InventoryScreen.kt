@@ -204,7 +204,7 @@ internal fun InventoryScreen(
                             state.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                             cleanup.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                             if (cleanup.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-                            if (state.mediaEnabled && Build.VERSION.SDK_INT >= 30 && !originalMediaAccess &&
+                            if (state.mediaEnabled && Build.VERSION.SDK_INT >= 29 && !originalMediaAccess &&
                                 result?.cancelled != true) {
                                 TextButton(onClick = requestOriginals, enabled = enabled) {
                                     Text("Разрешить проверку оригиналов")
@@ -357,7 +357,7 @@ private fun SourcesPanel(
                     Text("Изменить доступ")
                 }
             }
-            if (state.mediaEnabled && Build.VERSION.SDK_INT >= 30 && !originalMediaAccess)
+            if (state.mediaEnabled && Build.VERSION.SDK_INT >= 29 && !originalMediaAccess)
                 TextButton(onClick = requestOriginals, enabled = enabled) { Text("Разрешить проверку оригиналов") }
             HorizontalDivider()
             Text("Эскизы SafeClean", style = MaterialTheme.typography.titleLarge)

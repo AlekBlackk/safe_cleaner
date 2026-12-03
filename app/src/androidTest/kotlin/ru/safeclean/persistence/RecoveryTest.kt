@@ -4,12 +4,15 @@ import android.database.sqlite.SQLiteDatabase
 import androidx.room.Room
 import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import ru.safeclean.core.CleanupOutcome
 import ru.safeclean.storage.CleanupOperations
 import ru.safeclean.storage.MediaEvidence
 import ru.safeclean.storage.MediaRow
+import ru.safeclean.storage.isRestorableTrash
 import java.util.UUID
 
 class RecoveryTest {
@@ -51,6 +54,20 @@ class RecoveryTest {
         } finally {
             context.deleteDatabase(name)
         }
+    }
+
+    @Test
+    fun verifiedTrashRecoveredAfterInterruptionCanBeRestoredUntilExpiry() {
+        val observed = action(CleanupOutcome.STATE_OBSERVED).apply {
+            expiresMillis = 2000L
+        }
+        assertTrue(observed.isRestorableTrash(now = 1000L))
+        assertFalse(observed.isRestorableTrash(now = 2000L))
+        observed.status = CleanupOutcome.UNCERTAIN.name
+        assertFalse(observed.isRestorableTrash(now = 1000L))
+        observed.kind = "RESTORE"
+        observed.status = CleanupOutcome.STATE_OBSERVED.name
+        assertFalse(observed.isRestorableTrash(now = 1000L))
     }
 
     private fun openFixture(name: String, check: (SafeCleanDatabase) -> Unit) {
