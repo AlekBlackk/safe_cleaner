@@ -116,6 +116,11 @@ class InventoryScanner(context: Context) {
             val collection = Uri.parse(scope.uri)
             val permission = mediaReadPermission(collection)
             val limited = app.checkSelfPermission(permission) != PackageManager.PERMISSION_GRANTED
+            // Some providers expose device sounds even after the audio permission was denied.
+            if (limited && "audio" in collection.pathSegments) {
+                skips += InventorySkip(scope, scope.uri, SkipReason.ACCESS_DENIED)
+                return
+            }
             val columns = mutableListOf(Media._ID, Media.DISPLAY_NAME, Media.MIME_TYPE, Media.SIZE, Media.DATE_MODIFIED)
             if (Build.VERSION.SDK_INT >= 29) columns.addAll(listOf(Media.VOLUME_NAME, Media.RELATIVE_PATH))
             if (Build.VERSION.SDK_INT >= 30) columns.add(Media.OWNER_PACKAGE_NAME)
