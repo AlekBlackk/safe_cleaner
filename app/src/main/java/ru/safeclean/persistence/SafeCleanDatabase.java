@@ -72,7 +72,7 @@ public abstract class SafeCleanDatabase extends RoomDatabase {
 
     public abstract CleanupDao cleanup();
 
-    private static final Migration MIGRATION_1_2 = new Migration(1, 2) {
+    static final Migration MIGRATION_1_2 = new Migration(1, 2) {
         @Override public void migrate(@NonNull SupportSQLiteDatabase db) {
             db.execSQL("CREATE TABLE cleanup_actions (id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, "
                     + "createdMillis INTEGER NOT NULL, kind TEXT NOT NULL, source TEXT NOT NULL, "

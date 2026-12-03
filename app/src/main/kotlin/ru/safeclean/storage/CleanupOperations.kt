@@ -33,8 +33,10 @@ internal data class PendingCleanup(
 
 internal data class CleanupTarget(val action: Action, val item: CleanupItem?, val media: MediaEvidence?)
 
-internal class CleanupOperations(private val app: Context) {
-    private val dao = SafeCleanDatabase.open(app).cleanup()
+internal class CleanupOperations(
+    private val app: Context,
+    private val dao: SafeCleanDatabase.CleanupDao = SafeCleanDatabase.open(app).cleanup(),
+) {
     private val sources = SourceSelection(app)
     private val policy = ScanPolicy(app)
     private val inventory = InventoryScanner(app)
