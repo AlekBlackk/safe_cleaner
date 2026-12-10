@@ -4,11 +4,20 @@
   <strong>Посмотрите, чем занята память, и освободите место после проверки файлов.</strong>
 </p>
 <p align="center">
+  <a href="#скриншоты">Скриншоты</a> ·
   <a href="#возможности">Возможности</a> ·
   <a href="#безопасность">Безопасность</a> ·
   <a href="#сборка">Сборка</a> ·
   <a href="#структура">Структура</a>
 </p>
+
+## Скриншоты
+
+| Обзор | Память | Результаты |
+| :---: | :---: | :---: |
+| <a href=".github/assets/screenshot-overview.png"><img src=".github/assets/screenshot-overview.png" width="240" alt="Обзор хранилища и кнопка сканирования"></a> | <a href=".github/assets/screenshot-storage.png"><img src=".github/assets/screenshot-storage.png" width="240" alt="Использование памяти по категориям"></a> | <a href=".github/assets/screenshot-results.png"><img src=".github/assets/screenshot-results.png" width="240" alt="Результаты сканирования и группы файлов"></a> |
+
+Снимки сделаны в SafeClean на эмуляторе Android с тестовыми данными. Нажмите на снимок, чтобы увеличить.
 
 ## Возможности
 
