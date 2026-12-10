@@ -288,10 +288,17 @@ class MainActivity : ComponentActivity() {
                                                 page = ""
                                             },
                                         )
-                                        "settings" -> SettingsScreen(theme, { value ->
-                                            theme = value
-                                            preferences.edit().putString("theme", value).apply()
-                                        }, inventory, { page = "sources-settings" })
+                                        "settings" -> SettingsScreen(
+                                            theme = theme,
+                                            onTheme = { value ->
+                                                theme = value
+                                                preferences.edit().putString("theme", value).apply()
+                                            },
+                                            model = inventory,
+                                            originalMediaAccess = originalAccess,
+                                            requestOriginals = openOriginalPermission,
+                                            openSources = { page = "sources-settings" },
+                                        )
                                         else -> when (destination) {
                                             Destination.OVERVIEW -> OverviewScreen(volume, overview::refresh, selection,
                                                 { navigate(Destination.MEMORY) },

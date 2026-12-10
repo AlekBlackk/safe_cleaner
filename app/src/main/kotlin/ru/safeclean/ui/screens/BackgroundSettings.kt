@@ -53,51 +53,47 @@ internal fun BackgroundSettings() {
         Text("Фоновые проверки", style = MaterialTheme.typography.titleLarge)
         BackgroundSwitch("Проверять в фоне", status.enabled, onChange = checks::setEnabled)
         Text(
-            "Раз в сутки, когда Android разрешает запуск. SafeClean только анализирует доступные файлы.",
+            "Раз в сутки, только анализ без удаления",
             style = MaterialTheme.typography.bodyMedium,
             color = colors.onSurfaceVariant,
         )
-        if (status.completedAt > 0) {
-            val date = DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT, Locale.forLanguageTag("ru-RU"))
-                .format(Date(status.completedAt))
-            val scope = if (status.partial) " · частичный результат" else ""
-            Text(
-                "Последняя завершённая проверка\n$date$scope",
-                style = MaterialTheme.typography.bodyMedium.merge(TabularNumberStyle),
-                color = colors.onSurfaceVariant,
-            )
-        } else {
-            Text(
-                "Завершённых фоновых проверок пока нет.",
-                style = MaterialTheme.typography.bodyMedium,
-                color = colors.onSurfaceVariant,
-            )
-        }
-        if (status.enabled && status.unavailable) {
-            Text(
-                "Во время последней попытки доступных источников не было.",
-                style = MaterialTheme.typography.bodyMedium,
-                color = colors.onSurfaceVariant,
-            )
-        }
-        HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.45f))
-        BackgroundSwitch("Уведомления о рекомендациях", status.notifications, status.enabled) { enabled ->
-            checks.setNotifications(enabled)
-            allowed = notifications.allowed()
-            if (enabled && Build.VERSION.SDK_INT >= 33 && !notifications.permissionGranted()) {
-                permission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        if (status.enabled) {
+            if (status.completedAt > 0) {
+                val date = DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT, Locale.forLanguageTag("ru-RU"))
+                    .format(Date(status.completedAt))
+                val scope = if (status.partial) " · частичный результат" else ""
+                Text(
+                    "Последняя завершённая проверка\n$date$scope",
+                    style = MaterialTheme.typography.bodyMedium.merge(TabularNumberStyle),
+                    color = colors.onSurfaceVariant,
+                )
             }
-        }
-        if (status.enabled && status.notifications && !allowed) {
-            Text(
-                "Уведомления ограничены настройками Android.",
-                style = MaterialTheme.typography.bodyMedium,
-                color = colors.onSurfaceVariant,
-            )
-            SecondaryAction("Настройки уведомлений Android", onClick = {
-                context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
-                    .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName))
-            })
+            if (status.unavailable) {
+                Text(
+                    "Во время последней попытки доступных источников не было.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.onSurfaceVariant,
+                )
+            }
+            HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.45f))
+            BackgroundSwitch("Уведомления о рекомендациях", status.notifications, true) { enabled ->
+                checks.setNotifications(enabled)
+                allowed = notifications.allowed()
+                if (enabled && Build.VERSION.SDK_INT >= 33 && !notifications.permissionGranted()) {
+                    permission.launch(Manifest.permission.POST_NOTIFICATIONS)
+                }
+            }
+            if (status.notifications && !allowed) {
+                Text(
+                    "Уведомления ограничены настройками Android.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.onSurfaceVariant,
+                )
+                SecondaryAction("Настройки уведомлений Android", onClick = {
+                    context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                        .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName))
+                })
+            }
         }
     }
 }
