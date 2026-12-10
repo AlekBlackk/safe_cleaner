@@ -15,6 +15,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import ru.safeclean.core.InventoryResult
 import ru.safeclean.core.InventoryEntry
@@ -177,6 +179,7 @@ internal class InventoryViewModel(application: Application) : AndroidViewModel(a
         lastCompletedMillis = scanPreferences.getLong("completed", 0).takeIf { it > 0 },
         unavailableTrees = sources.unavailableTrees(),
     )
+    private val policyMutex = Mutex()
     private val policyState = MutableStateFlow(PolicyState())
     val policy = policyState.asStateFlow()
 
@@ -188,7 +191,7 @@ internal class InventoryViewModel(application: Application) : AndroidViewModel(a
 
     suspend fun readApplicationUsage(signal: CancellationSignal) = withContext(Dispatchers.IO) {
         val app = getApplication<Application>()
-        val age = ScanPolicy(app).rules().oldDays
+        val age = policyMutex.withLock { ScanPolicy(app).rules().oldDays }
         ApplicationUsage(app).read(signal, age, System.currentTimeMillis())
     }
 
@@ -196,7 +199,9 @@ internal class InventoryViewModel(application: Application) : AndroidViewModel(a
         viewModelScope.launch { readPolicy() }
     }
 
-    private suspend fun readPolicy() {
+    private suspend fun readPolicy() = policyMutex.withLock { readPolicyLocked() }
+
+    private suspend fun readPolicyLocked() {
         policyState.value = withContext(Dispatchers.IO) {
             try {
                 val policy = ScanPolicy(getApplication())
@@ -241,26 +246,38 @@ internal class InventoryViewModel(application: Application) : AndroidViewModel(a
     fun unprotect(id: ObjectId) {
         if (signal != null || cleanupState.value.busy) return
         viewModelScope.launch {
-            try {
-                withContext(Dispatchers.IO) { ScanPolicy(getApplication()).unprotect(id) }
-                readPolicy()
-                if (current.value.result != null) scan()
-            } catch (_: android.database.sqlite.SQLiteException) {
-                policyState.update { it.copy(failed = true) }
+            var shouldRescan = false
+            policyMutex.withLock {
+                if (signal != null || cleanupState.value.busy) return@withLock
+                try {
+                    withContext(Dispatchers.IO) { ScanPolicy(getApplication()).unprotect(id) }
+                    readPolicyLocked()
+                    shouldRescan = current.value.result != null
+                } catch (_: android.database.sqlite.SQLiteException) {
+                    policyState.update { it.copy(failed = true) }
+                }
             }
+            if (shouldRescan) scan()
         }
     }
 
-    fun updateRules(oldDays: Int, largeBytes: Long) {
+    fun updateRules(oldDays: Int? = null, largeBytes: Long? = null) {
         if (signal != null || cleanupState.value.busy) return
         viewModelScope.launch {
-            try {
-                val updated = withContext(Dispatchers.IO) {
-                    ScanPolicy(getApplication()).updateRules(oldDays, largeBytes)
+            policyMutex.withLock {
+                if (signal != null || cleanupState.value.busy) return@withLock
+                try {
+                    val base = policyState.value.rules
+                        ?: withContext(Dispatchers.IO) { ScanPolicy(getApplication()).rules() }
+                    val targetOldDays = oldDays ?: base.oldDays
+                    val targetLargeBytes = largeBytes ?: base.largeBytes
+                    val updated = withContext(Dispatchers.IO) {
+                        ScanPolicy(getApplication()).updateRules(targetOldDays, targetLargeBytes)
+                    }
+                    policyState.update { it.copy(rules = updated, failed = false) }
+                } catch (_: android.database.sqlite.SQLiteException) {
+                    policyState.update { it.copy(failed = true) }
                 }
-                policyState.update { it.copy(rules = updated, failed = false) }
-            } catch (_: android.database.sqlite.SQLiteException) {
-                policyState.update { it.copy(failed = true) }
             }
         }
     }

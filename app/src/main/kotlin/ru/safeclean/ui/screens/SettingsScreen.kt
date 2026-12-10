@@ -164,7 +164,7 @@ internal fun SettingsScreen(
                                 LargeFilePresets.forEach { preset ->
                                     FilterChip(
                                         selected = selectedLarge == preset.bytes,
-                                        onClick = { model.updateRules(rules.oldDays, preset.bytes) },
+                                        onClick = { model.updateRules(largeBytes = preset.bytes) },
                                         label = { Text(preset.label) },
                                         enabled = editable,
                                         modifier = Modifier.heightIn(min = 48.dp),
@@ -189,7 +189,7 @@ internal fun SettingsScreen(
                                 InactivityDaysPresets.forEach { preset ->
                                     FilterChip(
                                         selected = selectedOldDays == preset.days,
-                                        onClick = { model.updateRules(preset.days, rules.largeBytes) },
+                                        onClick = { model.updateRules(oldDays = preset.days) },
                                         label = { Text(preset.label) },
                                         enabled = editable,
                                         modifier = Modifier.heightIn(min = 48.dp),

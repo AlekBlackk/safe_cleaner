@@ -116,13 +116,30 @@ class MainActivity : ComponentActivity() {
                     }
                 }
                 var originalAccess by remember { mutableStateOf(inventory.originalMediaAccess()) }
+                var originalRationaleBefore by rememberSaveable { mutableStateOf(false) }
                 val requestOriginals = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { allowed ->
                     originalAccess = inventory.originalMediaAccess()
                     if (allowed && page == "inventory") inventory.scan(preserveLocation = true)
                     if (allowed && destination == Destination.TRASH) inventory.refreshJournal()
+                    if (!allowed && Build.VERSION.SDK_INT >= 29 && !originalRationaleBefore &&
+                        !shouldShowRequestPermissionRationale(Manifest.permission.ACCESS_MEDIA_LOCATION)
+                    ) {
+                        try {
+                            startActivity(
+                                Intent(
+                                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                    Uri.fromParts("package", packageName, null),
+                                ),
+                            )
+                        } catch (_: ActivityNotFoundException) {
+                        }
+                    }
                 }
                 val openOriginalPermission: () -> Unit = {
-                    if (Build.VERSION.SDK_INT >= 29) requestOriginals.launch(Manifest.permission.ACCESS_MEDIA_LOCATION)
+                    if (Build.VERSION.SDK_INT >= 29) {
+                        originalRationaleBefore = shouldShowRequestPermissionRationale(Manifest.permission.ACCESS_MEDIA_LOCATION)
+                        requestOriginals.launch(Manifest.permission.ACCESS_MEDIA_LOCATION)
+                    }
                 }
                 var waitingForScanAccess by rememberSaveable { mutableStateOf(false) }
                 val scanAccess = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
