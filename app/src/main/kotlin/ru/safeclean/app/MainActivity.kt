@@ -3,6 +3,9 @@ package ru.safeclean.app
 import android.Manifest
 import android.app.Activity
 import android.content.Intent
+import android.net.Uri
+import android.content.ActivityNotFoundException
+import android.provider.Settings
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -28,13 +31,14 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import ru.safeclean.background.BackgroundChecks
 import ru.safeclean.background.BackgroundNotifications
 import ru.safeclean.core.Category
+import ru.safeclean.storage.SourceSelection
 import ru.safeclean.ui.components.AppIcon
 import ru.safeclean.ui.components.Glyph
 import ru.safeclean.ui.screens.*
 import ru.safeclean.ui.theme.SafeCleanTheme
 
 private enum class Destination(val title: String, val icon: Glyph) {
-    OVERVIEW("Обзор", Glyph.HOME), MEMORY("Память", Glyph.STORAGE), HISTORY("История", Glyph.HISTORY),
+    OVERVIEW("Обзор", Glyph.HOME), MEMORY("Память", Glyph.STORAGE), TRASH("Корзина", Glyph.TRASH),
 }
 
 class MainActivity : ComponentActivity() {
@@ -74,24 +78,75 @@ class MainActivity : ComponentActivity() {
                 var destination by rememberSaveable { mutableStateOf(Destination.OVERVIEW) }
                 var page by rememberSaveable { mutableStateOf("") }
                 var focusCategory by rememberSaveable { mutableStateOf<Category?>(null) }
-                var historyFromWorkflow by rememberSaveable { mutableStateOf(false) }
+                var focusRequest by rememberSaveable { mutableIntStateOf(0) }
+                var trashFromWorkflow by rememberSaveable { mutableStateOf(false) }
                 LaunchedEffect(openRecommendations, cleanup.busy) {
                     if (openRecommendations && !cleanup.busy) {
                         destination = Destination.OVERVIEW
                         page = ""
-                        historyFromWorkflow = false
+                        trashFromWorkflow = false
                         openRecommendations = false
                     }
                 }
                 val screens = rememberSaveableStateHolder()
+                val snackbarHostState = remember { SnackbarHostState() }
+                LaunchedEffect(cleanup.notice) {
+                    val notice = cleanup.notice ?: return@LaunchedEffect
+                    try {
+                        val result = snackbarHostState.showSnackbar(
+                            message = notice.message,
+                            actionLabel = notice.actionLabel,
+                            duration = SnackbarDuration.Short,
+                        )
+                        if (result == SnackbarResult.ActionPerformed) {
+                            when (notice.destination) {
+                                NoticeDestination.TRASH -> {
+                                    trashFromWorkflow = page == "inventory"
+                                    destination = Destination.TRASH
+                                    page = ""
+                                }
+                                NoticeDestination.JOURNAL -> {
+                                    page = "history"
+                                }
+                                null -> Unit
+                            }
+                        }
+                    } finally {
+                        inventory.dismissNotice(notice.id)
+                    }
+                }
                 var originalAccess by remember { mutableStateOf(inventory.originalMediaAccess()) }
                 val requestOriginals = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { allowed ->
                     originalAccess = inventory.originalMediaAccess()
-                    if (allowed && page == "inventory") inventory.scan()
-                    if (allowed && destination == Destination.HISTORY) inventory.refreshJournal()
+                    if (allowed && page == "inventory") inventory.scan(preserveLocation = true)
+                    if (allowed && destination == Destination.TRASH) inventory.refreshJournal()
                 }
                 val openOriginalPermission: () -> Unit = {
                     if (Build.VERSION.SDK_INT >= 29) requestOriginals.launch(Manifest.permission.ACCESS_MEDIA_LOCATION)
+                }
+                var waitingForScanAccess by rememberSaveable { mutableStateOf(false) }
+                val scanAccess = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+                    if (waitingForScanAccess) {
+                        waitingForScanAccess = false
+                        inventory.startWithMediaAccess()
+                    }
+                }
+                val storageAccess = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+                    if (waitingForScanAccess) {
+                        waitingForScanAccess = false
+                        inventory.scan()
+                    }
+                }
+                val requestStorage: () -> Unit = {
+                    inventory.markStorageAccessOffered()
+                    waitingForScanAccess = true
+                    try {
+                        storageAccess.launch(Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                            Uri.fromParts("package", packageName, null)))
+                    } catch (_: ActivityNotFoundException) {
+                        waitingForScanAccess = false
+                        inventory.scan()
+                    }
                 }
                 val authorization = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) {
                     inventory.authorizationResult(it.resultCode == Activity.RESULT_OK)
@@ -99,7 +154,15 @@ class MainActivity : ComponentActivity() {
                 LifecycleResumeEffect(Unit) {
                     inventory.refreshSourceAccess()
                     originalAccess = inventory.originalMediaAccess()
+                    if (page.isEmpty() && destination == Destination.TRASH && !cleanup.busy) {
+                        inventory.refreshJournal()
+                    }
                     onPauseOrDispose { }
+                }
+                LaunchedEffect(destination, page) {
+                    if (page.isEmpty() && destination == Destination.TRASH && !cleanup.busy) {
+                        inventory.refreshJournal()
+                    }
                 }
                 LaunchedEffect(cleanup.recent) {
                     if (cleanup.recent.isNotEmpty()) overview.refresh()
@@ -117,8 +180,8 @@ class MainActivity : ComponentActivity() {
                     when {
                         page == "sources-settings" -> page = "settings"
                         page.isNotEmpty() -> page = ""
-                        historyFromWorkflow -> {
-                            historyFromWorkflow = false
+                        trashFromWorkflow -> {
+                            trashFromWorkflow = false
                             destination = Destination.OVERVIEW
                             page = "inventory"
                         }
@@ -126,44 +189,47 @@ class MainActivity : ComponentActivity() {
                     }
                 }
                 BackHandler(page.isNotEmpty() || destination != Destination.OVERVIEW) {
-                    if (page != "trash" || !cleanup.busy) back()
-                }
-                val openHistory: () -> Unit = {
-                    historyFromWorkflow = true
-                    destination = Destination.HISTORY
-                    page = ""
+                    if (!cleanup.busy || page == "settings") back()
                 }
                 val openTrashFromWorkflow: () -> Unit = {
-                    openHistory()
-                    page = "trash"
+                    trashFromWorkflow = true
+                    destination = Destination.TRASH
+                    page = ""
                 }
                 val check: () -> Unit = {
                     focusCategory = null
-                    page = "inventory"
-                    if (!selection.running && (selection.result != null || selection.trees.isNotEmpty() || selection.mediaEnabled)) {
-                        inventory.scan()
+                    if (!cleanup.busy && !waitingForScanAccess) {
+                        page = "inventory"
+                        if (!selection.running) {
+                            if (inventory.shouldRequestStorageAccess()) requestStorage()
+                            else if (Build.VERSION.SDK_INT < 30 && inventory.shouldRequestScanAccess()) {
+                                waitingForScanAccess = true
+                                scanAccess.launch(SourceSelection.mediaPermissions())
+                            } else inventory.scan()
+                        }
                     }
                 }
                 BoxWithConstraints(Modifier.fillMaxSize()) {
                     val wide = maxWidth >= 600.dp
                     val topLevel = page.isEmpty()
                     val navigate: (Destination) -> Unit = {
-                        historyFromWorkflow = false
+                        trashFromWorkflow = false
                         destination = it
                     }
                     val navigationColors = NavigationBarItemDefaults.colors(indicatorColor = MaterialTheme.colorScheme.primaryContainer)
                     Scaffold(
+                        snackbarHost = { SnackbarHost(snackbarHostState) },
                         topBar = {
                             TopAppBar(
                                 title = { Text(when (page) {
-                                    "inventory" -> if (selection.running) "Сканирование" else if (selection.result != null) "Результаты" else "Источники"
+                                    "inventory" -> if (selection.running) "Сканирование" else if (selection.result != null) "Результаты" else "Проверка"
                                     "settings" -> "Настройки"
-                                    "trash" -> "Корзина"
-                                    "sources-settings", "sources-overview" -> "Источники"
+                                    "history" -> "Журнал"
+                                    "sources", "sources-settings" -> "Источники"
                                     else -> destination.title
                                 }) },
                                 navigationIcon = {
-                                    if (!topLevel || historyFromWorkflow) {
+                                    if (!topLevel || trashFromWorkflow) {
                                         IconButton(onClick = { onBackPressedDispatcher.onBackPressed() }, enabled = !cleanup.busy || page == "settings") {
                                             AppIcon(Glyph.BACK, "Назад")
                                         }
@@ -174,6 +240,11 @@ class MainActivity : ComponentActivity() {
                                     }
                                 },
                                 actions = {
+                                    if (topLevel && destination == Destination.TRASH) {
+                                        IconButton(onClick = { page = "history" }, enabled = !cleanup.busy) {
+                                            AppIcon(Glyph.HISTORY, "Журнал операций")
+                                        }
+                                    }
                                     if (topLevel) IconButton(onClick = { page = "settings" }) {
                                         AppIcon(Glyph.SETTINGS, "Настройки")
                                     }
@@ -200,13 +271,22 @@ class MainActivity : ComponentActivity() {
                             Box(Modifier.weight(1f).fillMaxHeight()) {
                                 screens.SaveableStateProvider(if (topLevel) destination.name else page) {
                                     when (page) {
-                                        "inventory", "sources-settings", "sources-overview" -> InventoryScreen(
-                                            inventory, originalAccess, openOriginalPermission, openHistory,
+                                        "inventory", "sources", "sources-settings" -> InventoryScreen(
+                                            inventory, originalAccess, openOriginalPermission,
                                             openTrashFromWorkflow, back,
                                             sourcesOnly = page != "inventory", focusCategory = focusCategory,
+                                            focusRequest = focusRequest,
+                                            clearFocusCategory = { focusCategory = null },
+                                            waitingForAccess = waitingForScanAccess, retry = check,
+                                            requestStorage = requestStorage,
                                         )
-                                        "trash" -> CleanupHistory(
-                                            cleanup, originalAccess, openOriginalPermission, inventory::restore, showTrash = true,
+                                        "history" -> JournalScreen(
+                                            cleanup,
+                                            inventory::clearHistory,
+                                            openTrash = {
+                                                destination = Destination.TRASH
+                                                page = ""
+                                            },
                                         )
                                         "settings" -> SettingsScreen(theme, { value ->
                                             theme = value
@@ -214,13 +294,14 @@ class MainActivity : ComponentActivity() {
                                         }, inventory, { page = "sources-settings" })
                                         else -> when (destination) {
                                             Destination.OVERVIEW -> OverviewScreen(volume, overview::refresh, selection,
-                                                { navigate(Destination.MEMORY) }, { page = "sources-overview" },
-                                                { focusCategory = null; page = "inventory" }, check)
+                                                { navigate(Destination.MEMORY) },
+                                                { focusCategory = null; page = "inventory" }, check,
+                                                openSources = { page = "sources" })
                                             Destination.MEMORY -> MemoryScreen(volume, selection, inventory,
-                                                { focusCategory = it; page = "inventory" }, check)
-                                            Destination.HISTORY -> CleanupHistory(
-                                                cleanup, originalAccess, openOriginalPermission, inventory::restore,
-                                                openTrash = { page = "trash" },
+                                                { focusCategory = it; focusRequest++; page = "inventory" }, check)
+                                            Destination.TRASH -> TrashScreen(
+                                                cleanup, originalAccess, openOriginalPermission,
+                                                inventory::restore, inventory::deleteTrashed,
                                             )
                                         }
                                     }

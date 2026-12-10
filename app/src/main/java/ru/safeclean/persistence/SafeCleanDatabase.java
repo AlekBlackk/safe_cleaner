@@ -11,6 +11,7 @@ import androidx.room.PrimaryKey;
 import androidx.room.Query;
 import androidx.room.Room;
 import androidx.room.RoomDatabase;
+import androidx.room.Transaction;
 import androidx.room.migration.Migration;
 import androidx.sqlite.db.SupportSQLiteDatabase;
 import java.util.List;
@@ -64,10 +65,23 @@ public abstract class SafeCleanDatabase extends RoomDatabase {
         @Insert List<Long> record(List<Action> actions);
         @Query("UPDATE cleanup_actions SET status = :status, evidence = :evidence, expiresMillis = :expiry WHERE id = :id")
         void finish(long id, String status, String evidence, Long expiry);
+        @Query("SELECT * FROM cleanup_actions WHERE id = :id")
+        Action find(long id);
         @Query("SELECT * FROM cleanup_actions ORDER BY id DESC")
         List<Action> history();
         @Query("SELECT * FROM cleanup_actions WHERE status IN ('WAITING', 'APPLYING', 'UNCERTAIN') ORDER BY id DESC")
         List<Action> unresolved();
+        @Query("DELETE FROM cleanup_actions WHERE id IN (:ids)")
+        void deleteByIdsChunk(List<Long> ids);
+
+        @Transaction
+        default void deleteByIds(List<Long> ids) {
+            if (ids == null || ids.isEmpty()) return;
+            final int chunkSize = 500;
+            for (int start = 0; start < ids.size(); start += chunkSize) {
+                deleteByIdsChunk(ids.subList(start, Math.min(ids.size(), start + chunkSize)));
+            }
+        }
     }
 
     public abstract CleanupDao cleanup();

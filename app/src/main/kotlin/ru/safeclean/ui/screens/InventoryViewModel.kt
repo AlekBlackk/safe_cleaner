@@ -17,17 +17,20 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import ru.safeclean.core.InventoryResult
-import ru.safeclean.core.AnalysisResult
 import ru.safeclean.core.InventoryEntry
+import ru.safeclean.core.AnalysisResult
 import ru.safeclean.core.AnalysisRules
 import ru.safeclean.core.Exclusion
 import ru.safeclean.core.Finding
+import ru.safeclean.core.CleanupOutcome
+import ru.safeclean.core.Category
+import ru.safeclean.core.SafetyLevel
 import ru.safeclean.core.SourceKind
 import ru.safeclean.core.ObjectId
+import ru.safeclean.core.chooseDuplicateKeeper
 import ru.safeclean.persistence.SafeCleanDatabase.Action
 import ru.safeclean.persistence.ScanPolicy
 import ru.safeclean.storage.ApplicationUsage
-import ru.safeclean.storage.AppsReport
 import ru.safeclean.storage.ScanPhase
 import ru.safeclean.storage.ScanAnalysis
 import ru.safeclean.storage.SourceSelection
@@ -36,22 +39,121 @@ import ru.safeclean.storage.CleanupKind
 import ru.safeclean.storage.CleanupOperations
 import ru.safeclean.storage.PendingCleanup
 import java.io.IOException
+import java.util.concurrent.atomic.AtomicLong
 
 internal data class InventoryState(
     val trees: List<String>, val mediaEnabled: Boolean, val fullMediaAccess: Boolean,
+    val fullStorageAccess: Boolean = false,
     val running: Boolean = false, val count: Int = 0, val result: InventoryResult? = null,
-    val analysis: AnalysisResult? = null, val apps: AppsReport? = null,
+    val preserveLocationOnScan: Boolean = false,
+    val analysis: AnalysisResult? = null,
     val error: String? = null,
     val lastCompletedMillis: Long? = null,
+    val startedAt: Long = 0,
+    val durationMillis: Long? = null,
+    val expectedEnd: Long? = null,
     val phase: ScanPhase = ScanPhase.LISTING,
+    val phaseCompleted: Int = 0,
+    val phaseTotal: Int? = null,
     val unavailableTrees: Set<String> = emptySet(),
 )
+
+internal enum class NoticeDestination { TRASH, JOURNAL }
+
+internal data class CleanupNotice(
+    val id: Long,
+    val message: String,
+    val actionLabel: String? = null,
+    val destination: NoticeDestination? = null,
+)
+
+private val nextNoticeId = AtomicLong(1L)
+
+internal fun buildCleanupNotice(rows: List<Action>): CleanupNotice? {
+    if (rows.isEmpty()) return null
+    val id = nextNoticeId.getAndIncrement()
+    val singleTarget = rows.size == 1
+    val file = if (singleTarget) "файл" else "файлы"
+    if (rows.all { it.status == CleanupOutcome.DENIED.name }) {
+        val unchanged = if (singleTarget) "файл не изменён" else "файлы не изменены"
+        return CleanupNotice(id, "Доступ не выдан, $unchanged")
+    }
+    val kinds = rows.map { CleanupKind.valueOf(it.kind) }
+    if (kinds.all { it == CleanupKind.RESTORE }) {
+        val restored = rows.count { it.status == CleanupOutcome.SUCCESS.name }
+        val skipped = rows.size - restored
+        return when {
+            restored == rows.size -> CleanupNotice(id, "Восстановлено: $restored")
+            restored > 0 -> CleanupNotice(id, "Восстановлено: $restored · Пропущено: $skipped", "Журнал", NoticeDestination.JOURNAL)
+            rows.all { it.status == CleanupOutcome.CONFLICT.name } -> {
+                val conflict = if (singleTarget) "исходное имя занято" else "исходные имена заняты"
+                CleanupNotice(id, "Не удалось восстановить: $conflict", "Журнал", NoticeDestination.JOURNAL)
+            }
+            else -> CleanupNotice(id, "Не удалось восстановить $file", "Журнал", NoticeDestination.JOURNAL)
+        }
+    }
+    if (kinds.all { it.isPermanentDeletion() }) {
+        val observed = rows.count { it.status == CleanupOutcome.STATE_OBSERVED.name }
+        val deleted = rows.count { it.status == CleanupOutcome.SUCCESS.name } + observed
+        val skipped = rows.size - deleted
+        val summary = if (observed > 0) "Удалено из корзины: $deleted" else "Удалено навсегда: $deleted"
+        return when {
+            skipped == 0 && observed == 0 -> CleanupNotice(id, summary)
+            skipped == 0 -> CleanupNotice(id, summary, "Журнал", NoticeDestination.JOURNAL)
+            deleted > 0 -> CleanupNotice(id, "$summary · Пропущено: $skipped", "Журнал", NoticeDestination.JOURNAL)
+            else -> CleanupNotice(id, "Не удалось удалить $file", "Журнал", NoticeDestination.JOURNAL)
+        }
+    }
+    if (kinds.all { it == CleanupKind.CLEAR_PREVIEW }) {
+        val cleared = rows.count { it.status == CleanupOutcome.SUCCESS.name }
+        val skipped = rows.size - cleared
+        val clearedLabel = clearedPreviewsMessage(cleared)
+        return when {
+            cleared == rows.size -> CleanupNotice(id, clearedLabel)
+            cleared > 0 -> CleanupNotice(id, "$clearedLabel · Пропущено: $skipped", "Журнал", NoticeDestination.JOURNAL)
+            else -> CleanupNotice(
+                id,
+                if (singleTarget) "Не удалось очистить эскиз" else "Не удалось очистить эскизы",
+                "Журнал",
+                NoticeDestination.JOURNAL,
+            )
+        }
+    }
+    val trashed = rows.count {
+        (it.kind == CleanupKind.TRASH.name || it.kind == CleanupKind.TRASH_FILE.name) &&
+            it.status == CleanupOutcome.SUCCESS.name
+    }
+    val clearedPreviews = rows.count {
+        it.kind == CleanupKind.CLEAR_PREVIEW.name && it.status == CleanupOutcome.SUCCESS.name
+    }
+    val skipped = rows.size - trashed - clearedPreviews
+    val clearedLabel = clearedPreviewsMessage(clearedPreviews)
+    return when {
+        trashed > 0 && clearedPreviews == 0 && skipped == 0 ->
+            CleanupNotice(id, "Перемещено в корзину: $trashed", "В корзину", NoticeDestination.TRASH)
+        trashed > 0 && clearedPreviews == 0 ->
+            CleanupNotice(id, "В корзине: $trashed · Пропущено: $skipped", "В корзину", NoticeDestination.TRASH)
+        trashed > 0 && skipped == 0 ->
+            CleanupNotice(id, "В корзине: $trashed · $clearedLabel", "В корзину", NoticeDestination.TRASH)
+        trashed > 0 -> {
+            val previewSummary = if (clearedPreviews == 1) clearedLabel else "Эскизы: $clearedPreviews"
+            CleanupNotice(id, "В корзине: $trashed · $previewSummary · Пропущено: $skipped", "В корзину", NoticeDestination.TRASH)
+        }
+        clearedPreviews > 0 ->
+            CleanupNotice(id, "$clearedLabel · Пропущено: $skipped", "Журнал", NoticeDestination.JOURNAL)
+        else -> CleanupNotice(id, "Не удалось переместить $file", "Журнал", NoticeDestination.JOURNAL)
+    }
+}
+
+private fun clearedPreviewsMessage(count: Int): String =
+    if (count == 1) "Эскиз очищен" else "Эскизы очищены: $count"
 
 internal data class CleanupState(
     val selected: Set<ObjectId> = emptySet(),
     val busy: Boolean = false,
     val history: List<Action> = emptyList(),
     val recent: List<Action> = emptyList(),
+    val notice: CleanupNotice? = null,
     val authorization: IntentSenderRequest? = null,
     val error: String? = null,
 )
@@ -71,6 +173,7 @@ internal class InventoryViewModel(application: Application) : AndroidViewModel(a
     private val scanPreferences = application.getSharedPreferences("scan_summary", Application.MODE_PRIVATE)
     private fun selection() = InventoryState(
         sources.trees.sorted(), sources.mediaEnabled, sources.fullMediaAccess(),
+        fullStorageAccess = sources.fullStorageAccess(),
         lastCompletedMillis = scanPreferences.getLong("completed", 0).takeIf { it > 0 },
         unavailableTrees = sources.unavailableTrees(),
     )
@@ -78,7 +181,7 @@ internal class InventoryViewModel(application: Application) : AndroidViewModel(a
     val policy = policyState.asStateFlow()
 
     fun refreshSourceAccess() {
-        current.update { it.copy(fullMediaAccess = sources.fullMediaAccess(), unavailableTrees = sources.unavailableTrees()) }
+        current.update { it.copy(fullMediaAccess = sources.fullMediaAccess(), fullStorageAccess = sources.fullStorageAccess(), unavailableTrees = sources.unavailableTrees()) }
     }
 
     fun hasApplicationUsageAccess() = ApplicationUsage(getApplication()).hasAccess()
@@ -108,6 +211,10 @@ internal class InventoryViewModel(application: Application) : AndroidViewModel(a
         if (entry.id.kind == SourceKind.PREVIEW_CACHE)
             return LocatedExclusion(entry, "Эскиз SafeClean", "Локальные эскизы SafeClean")
         val uri = Uri.parse(entry.id.uri)
+        if (entry.id.kind == SourceKind.SHARED_STORAGE) {
+            val path = uri.path.orEmpty()
+            return LocatedExclusion(entry, path.substringAfterLast('/'), path.substringBeforeLast('/'))
+        }
         val media = entry.id.kind == SourceKind.MEDIA_STORE
         val fallback = if (media) "Медиатека Android" else "Выбранная папка"
         val known = current.value.result?.entries?.firstOrNull { it.id == entry.id }
@@ -188,25 +295,64 @@ internal class InventoryViewModel(application: Application) : AndroidViewModel(a
         resetSelection()
     }
 
-    fun scan() {
+    fun shouldRequestScanAccess() = !sources.mediaConfigured
+    fun shouldRequestStorageAccess() = android.os.Build.VERSION.SDK_INT >= 30 &&
+        !sources.fullStorageAccess() && !sources.storageAccessOffered
+
+    fun markStorageAccessOffered() { sources.storageAccessOffered = true }
+
+    fun startWithMediaAccess(preserveLocation: Boolean = false) {
+        setMedia(true)
+        scan(preserveLocation)
+    }
+
+    fun scan(preserveLocation: Boolean = false) {
         if (signal != null || cleanupState.value.busy) return
         resetSelection()
-        val scopes = sources.scopes()
+        val scopes = sources.scopes(includeShared = true)
         val cancellation = CancellationSignal()
         signal = cancellation
-        current.value = selection().copy(running = true)
+        val startedAt = android.os.SystemClock.elapsedRealtime()
+        val access = sources.backgroundSources()
+        val scopeKey = listOf(
+            scopes.map { "${it.kind.name}:${it.uri}" }.sorted(),
+            access.readable.map { it.uri }.sorted(),
+            access.mediaPermissions.sorted(),
+            access.originalMediaAccess,
+        ).hashCode()
+        val previousDuration = scanPreferences.getLong("duration", 0)
+            .takeIf { it > 0 && scanPreferences.getInt("duration_scope", 0) == scopeKey }
+        val historicalEnd = previousDuration?.let { startedAt + it }
+        current.value = selection().copy(running = true, startedAt = startedAt, expectedEnd = historicalEnd,
+            preserveLocationOnScan = preserveLocation)
         viewModelScope.launch {
             try {
                 val result = withContext(Dispatchers.IO) {
-                    scanner.run(scopes, cancellation, onPhase = { phase -> current.update { it.copy(phase = phase) } }) {
-                        count -> current.update { it.copy(count = count) }
-                    }
+                    scanner.run(scopes, cancellation,
+                        onPhase = { phase ->
+                            current.update {
+                                it.copy(phase = phase, phaseCompleted = 0, phaseTotal = null,
+                                    expectedEnd = historicalEnd.takeIf { phase == ScanPhase.LISTING })
+                            }
+                        },
+                        onPhaseProgress = { completed, total ->
+                            current.update { it.copy(phaseCompleted = completed, phaseTotal = total) }
+                        },
+                        onSnapshotEstimate = { remaining ->
+                            current.update { it.copy(expectedEnd = android.os.SystemClock.elapsedRealtime() + remaining) }
+                        },
+                        onProgress = { count -> current.update { it.copy(count = count) } },
+                    )
                 }
                 val completed = if (result.inventory.cancelled) current.value.lastCompletedMillis
                     else System.currentTimeMillis().also { scanPreferences.edit().putLong("completed", it).apply() }
-                current.update { it.copy(count = result.inventory.uniqueEntries.size, result = result.inventory,
+                val duration = android.os.SystemClock.elapsedRealtime() - startedAt
+                if (!result.inventory.cancelled) {
+                    scanPreferences.edit().putLong("duration", duration).putInt("duration_scope", scopeKey).apply()
+                }
+                current.update { it.copy(durationMillis = duration, count = result.inventory.uniqueEntries.size, result = result.inventory,
                     lastCompletedMillis = completed,
-                    analysis = result.analysis, apps = result.apps) }
+                    analysis = result.analysis) }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: IOException) {
@@ -218,19 +364,6 @@ internal class InventoryViewModel(application: Application) : AndroidViewModel(a
             } finally {
                 signal = null
                 current.update { it.copy(running = false) }
-            }
-        }
-    }
-
-    fun protect(entry: InventoryEntry) {
-        if (signal != null || cleanupState.value.busy) return
-        resetSelection()
-        viewModelScope.launch {
-            try {
-                withContext(Dispatchers.IO) { ScanPolicy(getApplication()).protect(entry) }
-                scan()
-            } catch (_: android.database.sqlite.SQLiteException) {
-                current.update { it.copy(error = "Не удалось сохранить исключение. Повторите попытку.") }
             }
         }
     }
@@ -248,28 +381,110 @@ internal class InventoryViewModel(application: Application) : AndroidViewModel(a
         }
     }
 
-    fun availableOperation(finding: Finding) = operations.kind(finding)
+    fun availableOperation(entry: InventoryEntry, finding: Finding?, mediaObservations: List<InventoryEntry>) =
+        operations.kind(finding ?: entry.manualFinding(), mediaObservations)
+
+    fun canDeleteMediaPermanently(entry: InventoryEntry, finding: Finding?, mediaObservations: List<InventoryEntry>) =
+        operations.permanentMediaKind(finding ?: entry.manualFinding(), mediaObservations) != null
+
+    fun recommendsCleanup(finding: Finding, mediaObservations: List<InventoryEntry>): Boolean =
+        operations.recommendedKind(finding, mediaObservations) != null
     fun originalMediaAccess() = operations.originalMediaAccess()
+    fun hasFullMediaPermission(entry: InventoryEntry) = sources.hasFullMediaPermission(entry)
 
     fun select(id: ObjectId, checked: Boolean) {
         if (signal != null || cleanupState.value.busy) return
         cleanupState.update { it.copy(selected = if (checked) it.selected + id else it.selected - id) }
     }
 
-    fun plan(kind: CleanupKind): List<CleanupItem> {
-        val snapshot = current.value
-        return operations.plan(snapshot.analysis ?: return emptyList(), snapshot.result ?: return emptyList(),
-            cleanupState.value.selected).filter { it.kind == kind }
+    fun clearSelection() {
+        if (cleanupState.value.busy) return
+        cleanupState.update { it.copy(selected = emptySet()) }
     }
 
-    fun confirm(kind: CleanupKind, displayed: List<CleanupItem>) {
-        if (cleanupState.value.busy || signal != null || displayed.isEmpty() || displayed != plan(kind)) return
+    fun canChooseDuplicateKeeper(id: ObjectId): Boolean = keeperChange(id) != null
+
+    fun keepDuplicate(id: ObjectId): String? {
+        if (signal != null || cleanupState.value.busy) return null
+        val (report, previousKeeperKey) = keeperChange(id) ?: return null
+        cleanupState.update { it.copy(selected = it.selected - id) }
+        current.update { it.copy(analysis = report) }
+        return previousKeeperKey
+    }
+
+    private fun keeperChange(id: ObjectId): Pair<AnalysisResult, String>? {
+        val state = current.value
+        val report = state.analysis ?: return null
+        val inventory = state.result ?: return null
+        val keeper = report.findings.firstOrNull { it.entry.id == id }?.duplicate?.keeper ?: return null
+        val updated = chooseDuplicateKeeper(report, inventory, id) ?: return null
+        if (operations.plan(updated, inventory, setOf(keeper.id)).none { !it.manual }) return null
+        return updated to keeper.observationKey
+    }
+
+    fun trashPlan(selected: Set<ObjectId> = cleanupState.value.selected): List<CleanupItem> {
+        val snapshot = current.value
+        val inventory = snapshot.result ?: return emptyList()
+        val report = snapshot.analysis ?: AnalysisResult(
+            inventory.uniqueEntries.filter { it.id in selected }.map { it.manualFinding() },
+            rulesVersion = 0,
+        )
+        return operations.trashPlan(report, inventory, selected)
+    }
+
+    fun plan(kind: CleanupKind, selected: Set<ObjectId> = cleanupState.value.selected): List<CleanupItem> {
+        val snapshot = current.value
+        val inventory = snapshot.result ?: return emptyList()
+        val report = snapshot.analysis ?: AnalysisResult(inventory.uniqueEntries.filter { it.id in selected }
+            .map { it.manualFinding() }, rulesVersion = 0)
+        return operations.plan(report, inventory, selected, permanentMedia = kind == CleanupKind.DELETE_MEDIA)
+            .filter { it.kind == kind }
+    }
+
+    private fun InventoryEntry.manualFinding() = Finding(this, Category.UNKNOWN, SafetyLevel.REVIEW, "")
+
+    fun confirmTrash(displayed: List<CleanupItem>, singleFile: ObjectId? = null) {
+        val selected = singleFile?.let(::setOf) ?: cleanupState.value.selected
+        if (cleanupState.value.busy || signal != null || displayed.isEmpty() || displayed != trashPlan(selected)) return
+        startCleanup { operations.prepareBatch(displayed) }
+    }
+
+    fun confirm(kind: CleanupKind, displayed: List<CleanupItem>, singleFile: ObjectId? = null) {
+        val selected = singleFile?.let(::setOf) ?: cleanupState.value.selected
+        if (cleanupState.value.busy || signal != null || displayed.isEmpty() || displayed != plan(kind, selected)) return
         startCleanup { operations.prepare(displayed, kind) }
     }
 
-    fun restore(original: Action) {
+    fun restore(originals: List<Action>) {
+        if (cleanupState.value.busy || signal != null || originals.isEmpty()) return
+        startCleanup { operations.prepareRestoreBatch(originals) }
+    }
+
+    fun restore(original: Action) = restore(listOf(original))
+
+    fun deleteTrashed(originals: List<Action>) {
+        if (cleanupState.value.busy || signal != null || originals.isEmpty()) return
+        startCleanup { operations.prepareDeleteTrashedBatch(originals) }
+    }
+
+    fun deleteTrashed(original: Action) = deleteTrashed(listOf(original))
+
+    fun clearHistory() {
         if (cleanupState.value.busy || signal != null) return
-        startCleanup { operations.prepareRestore(original) }
+        if (!operations.reserveSession()) {
+            cleanupState.update { it.copy(error = "Другая операция очистки ещё выполняется.") }
+            return
+        }
+        ownsCleanupSession = true
+        cleanupState.update { it.copy(busy = true, error = null) }
+        runCleanup {
+            withContext(Dispatchers.IO) { operations.clearFinishedHistory() }
+            showHistory(showRecent = false)
+        }
+    }
+
+    fun dismissNotice(id: Long) {
+        cleanupState.update { state -> if (state.notice?.id == id) state.copy(notice = null) else state }
     }
 
     private fun startCleanup(prepare: () -> PendingCleanup) {
@@ -288,7 +503,8 @@ internal class InventoryViewModel(application: Application) : AndroidViewModel(a
                 }
             } else {
                 withContext(Dispatchers.IO) { operations.complete(prepared, approved = true) }
-                showHistory()
+                removeDeletedEntries(prepared)
+                showHistory(completed = prepared)
             }
         }
     }
@@ -302,16 +518,80 @@ internal class InventoryViewModel(application: Application) : AndroidViewModel(a
         pending = null
         runCleanup {
             withContext(Dispatchers.IO) { operations.complete(active, approved) }
-            showHistory()
+            removeDeletedEntries(active)
+            showHistory(completed = active)
         }
     }
 
-    private suspend fun showHistory(showRecent: Boolean = true) {
+    private fun removeDeletedEntries(completed: PendingCleanup) {
+        val deletedKeys = completed.targets.mapNotNull { target ->
+            target.item?.takeIf {
+                it.kind.removesInventoryEntry() &&
+                    target.action.status == CleanupOutcome.SUCCESS.name
+            }?.entry?.observationKey
+        }.toSet()
+        val mediaRecordKeys = completed.targets.mapNotNull { target ->
+            target.item?.takeIf {
+                it.kind == CleanupKind.DELETE_MEDIA && target.action.status == CleanupOutcome.STATE_OBSERVED.name
+            }?.entry?.observationKey
+        }.toSet()
+        val affectedKeys = deletedKeys + mediaRecordKeys
+        if (affectedKeys.isEmpty()) return
+        current.update { state ->
+            val previousEntries = state.result?.entries.orEmpty()
+            val removed = previousEntries.filter {
+                it.observationKey in deletedKeys ||
+                    it.observationKey in mediaRecordKeys && it.id.kind == SourceKind.MEDIA_STORE
+            }.mapTo(hashSetOf()) { it.id }
+            val inventory = state.result?.copy(entries = previousEntries.filter { it.id !in removed })
+            val retainedAliases = inventory?.uniqueEntries.orEmpty()
+                .filter { it.observationKey in mediaRecordKeys }.associateBy { it.observationKey }
+            state.copy(
+                result = inventory,
+                analysis = state.analysis?.let { analysis ->
+                    val remaining = analysis.findings.mapNotNull { finding ->
+                        val key = finding.entry.observationKey
+                        when {
+                            key in deletedKeys -> null
+                            key in mediaRecordKeys -> retainedAliases[key]?.manualFinding()
+                            else -> finding
+                        }
+                    }
+                    val keepers = remaining.mapNotNullTo(hashSetOf()) { finding ->
+                        finding.duplicate?.keeper?.observationKey?.takeUnless { it in affectedKeys }
+                    }
+                    analysis.copy(findings = remaining.map { finding ->
+                        val lostDuplicate = finding.duplicate?.keeper?.observationKey in affectedKeys
+                        val lostSimilar = finding.similarTo in removed
+                        val orphanKeeper = finding.category == Category.KEEPER && finding.entry.observationKey !in keepers
+                        if (!lostDuplicate && !lostSimilar && !orphanKeeper) return@map finding
+                        val lostCategory = finding.category in setOf(Category.EXACT_COPY, Category.SIMILAR_IMAGE, Category.KEEPER)
+                        finding.copy(
+                            category = if (lostCategory) Category.UNKNOWN else finding.category,
+                            duplicate = finding.duplicate.takeUnless { lostDuplicate },
+                            similarTo = finding.similarTo.takeUnless { lostSimilar },
+                            explanation = if (lostCategory) "" else finding.explanation,
+                        )
+                    })
+                },
+            )
+        }
+    }
+
+    private suspend fun showHistory(showRecent: Boolean = true, completed: PendingCleanup? = null) {
         val records = withContext(Dispatchers.IO) { operations.history() }
         cleanupState.update { prior ->
             val lastId = prior.history.firstOrNull()?.id ?: 0L
-            prior.copy(history = records, selected = emptySet(),
-                recent = if (showRecent) records.takeWhile { it.id > lastId } else emptyList())
+            val recent = if (showRecent) records.takeWhile { it.id > lastId } else emptyList()
+            val noticeRows = if (completed != null) recent.filter { it.id in completed.actionIds } else recent
+            val handled = recent.map { ObjectId(SourceKind.valueOf(it.source), it.uri) }.toSet()
+            val notice = if (showRecent && noticeRows.isNotEmpty()) buildCleanupNotice(noticeRows) else prior.notice
+            prior.copy(
+                history = records,
+                selected = prior.selected - handled - completed?.selectionIds.orEmpty(),
+                recent = recent,
+                notice = notice,
+            )
         }
     }
 

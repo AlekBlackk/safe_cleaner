@@ -14,7 +14,7 @@ import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.Color
 
-internal enum class Glyph { HOME, STORAGE, HISTORY, SETTINGS, BACK, NEXT, DOWN, LOCK }
+internal enum class Glyph { HOME, STORAGE, HISTORY, SETTINGS, BACK, NEXT, DOWN, FILE, FOLDER, SEARCH, CLOSE, TRASH }
 
 @Composable
 internal fun AppIcon(glyph: Glyph, description: String? = null) {
@@ -61,11 +61,25 @@ internal fun AppIcon(glyph: Glyph, description: String? = null) {
                 }
                 Glyph.NEXT -> lines(listOf(p(9, 5), p(16, 12), p(9, 19)))
                 Glyph.DOWN -> lines(listOf(p(5, 9), p(12, 16), p(19, 9)))
-                Glyph.LOCK -> {
-                    drawArc(Color.Black, 180f, 180f, false, p(8, 3), Size(8 * scale, 10 * scale), style = stroke)
-                    lines(listOf(p(8, 8), p(8, 10)))
-                    lines(listOf(p(16, 8), p(16, 10)))
-                    drawRect(Color.Black, p(5, 10), Size(14 * scale, 11 * scale), style = stroke)
+                Glyph.FILE -> {
+                    lines(listOf(p(5, 3), p(14, 3), p(19, 8), p(19, 21), p(5, 21), p(5, 3)))
+                    lines(listOf(p(14, 3), p(14, 8), p(19, 8)))
+                }
+                Glyph.FOLDER -> lines(listOf(p(3, 5), p(10, 5), p(12, 8), p(21, 8), p(21, 20), p(3, 20), p(3, 5)))
+                Glyph.SEARCH -> {
+                    drawCircle(Color.Black, 6.5f * scale, p(10.5f, 10.5f), style = stroke)
+                    lines(listOf(p(15.1f, 15.1f), p(20, 20)))
+                }
+                Glyph.CLOSE -> {
+                    lines(listOf(p(6, 6), p(18, 18)))
+                    lines(listOf(p(18, 6), p(6, 18)))
+                }
+                Glyph.TRASH -> {
+                    lines(listOf(p(4, 6), p(20, 6)))
+                    lines(listOf(p(9, 6), p(9, 4), p(15, 4), p(15, 6)))
+                    lines(listOf(p(6, 6), p(7, 20), p(17, 20), p(18, 6)))
+                    lines(listOf(p(10, 10), p(10, 16)))
+                    lines(listOf(p(14, 10), p(14, 16)))
                 }
             }
         }

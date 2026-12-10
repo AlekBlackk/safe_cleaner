@@ -32,9 +32,13 @@ internal data class MediaRow(
 
     fun sameItem(other: MediaRow) = volume == other.volume && version == other.version && added == other.added &&
         name == other.name && path == other.path && mime == other.mime && size == other.size
+
+    fun matchesTrashedJournal(expected: MediaRow) =
+        trashed && expected.trashed && sameItem(expected) &&
+            modified == expected.modified && modifiedMillis == expected.modifiedMillis
 }
 
-internal data class MediaEvidence(val row: MediaRow, val sha: String) {
+internal data class MediaEvidence(val row: MediaRow, val sha: String?) {
     fun encode(): String = JSONObject().apply {
         put("version", row.version)
         put("added", row.added)
@@ -46,14 +50,16 @@ internal data class MediaEvidence(val row: MediaRow, val sha: String) {
         put("mime", row.mime)
         put("size", row.size)
         put("modifiedMillis", row.modifiedMillis)
-        put("sha", sha)
+        // A selected MediaStore row can be moved without access to unredacted media bytes.
+        put("sha", sha ?: JSONObject.NULL)
     }.toString()
 
     companion object {
         fun decode(value: String): MediaEvidence = JSONObject(value).run {
             MediaEvidence(MediaRow(getString("version"), getLong("added"), getLong("modified"),
                 getBoolean("trashed"), getString("name"), getString("path"), getString("volume"),
-                getString("mime"), getLong("size"), getLong("modifiedMillis"), null), getString("sha"))
+                getString("mime"), getLong("size"), getLong("modifiedMillis"), null),
+                if (get("sha") == JSONObject.NULL) null else getString("sha"))
         }
     }
 }
@@ -80,9 +86,7 @@ internal class MediaTrash(private val context: Context) {
         if (Build.VERSION.SDK_INT < 30 || !canTarget(uri)) return null
         val volume = uri.pathSegments.first()
         val version = MediaStore.getVersion(context, volume) ?: return null
-        val args = Bundle().apply {
-            putInt(MediaStore.QUERY_ARG_MATCH_TRASHED, MediaStore.MATCH_INCLUDE)
-        }
+        val args = includingTrashed()
         val projection = arrayOf(Columns._ID, Columns.GENERATION_ADDED, Columns.GENERATION_MODIFIED,
             Columns.IS_TRASHED, Columns.IS_PENDING, Columns.DISPLAY_NAME, Columns.RELATIVE_PATH,
             Columns.VOLUME_NAME, Columns.MIME_TYPE, Columns.SIZE, Columns.DATE_MODIFIED, Columns.DATE_EXPIRES)
@@ -99,20 +103,50 @@ internal class MediaTrash(private val context: Context) {
         }
     }
 
+    fun exists(uri: Uri): Boolean? {
+        if (Build.VERSION.SDK_INT < 30 || !canTarget(uri)) return null
+        val volume = uri.pathSegments.first()
+        val version = MediaStore.getVersion(context, volume) ?: return null
+        val args = includingTrashed().apply {
+            putInt(MediaStore.QUERY_ARG_MATCH_PENDING, MediaStore.MATCH_INCLUDE)
+        }
+        val cursor = resolver.query(uri, arrayOf(Columns._ID), args, null) ?: return null
+        val present = cursor.use { it.moveToFirst() }
+        return if (MediaStore.getVersion(context, volume) == version) present else null
+    }
+
     fun setTrashed(uri: Uri, before: MediaRow, trashed: Boolean): Boolean {
         if (Build.VERSION.SDK_INT < 30 || !canTarget(uri) ||
             MediaStore.getVersion(context, before.volume) != before.version) return false
         val values = ContentValues().apply { put(Columns.IS_TRASHED, if (trashed) 1 else 0) }
-        val args = Bundle().apply {
-            putInt(MediaStore.QUERY_ARG_MATCH_TRASHED, MediaStore.MATCH_INCLUDE)
+        return resolver.update(uri, values, generationGuard(before)) == 1
+    }
+
+    fun delete(uri: Uri, before: MediaRow): Boolean {
+        if (Build.VERSION.SDK_INT < 30 || !canTarget(uri) || uri.pathSegments.first() != before.volume ||
+            MediaStore.getVersion(context, before.volume) != before.version) return false
+        if (resolver.delete(uri, generationGuard(before)) != 1) return false
+        // Only a successful guarded deletion followed by an empty provider result confirms removal.
+        val args = includingTrashed().apply {
+            putInt(MediaStore.QUERY_ARG_MATCH_PENDING, MediaStore.MATCH_INCLUDE)
+        }
+        val cursor = resolver.query(uri, arrayOf(Columns._ID), args, null) ?: return false
+        return cursor.use { !it.moveToFirst() } &&
+            MediaStore.getVersion(context, before.volume) == before.version
+    }
+
+    private fun includingTrashed() = Bundle().apply {
+        putInt(MediaStore.QUERY_ARG_MATCH_TRASHED, MediaStore.MATCH_INCLUDE)
+    }
+
+    private fun generationGuard(before: MediaRow) =
+        includingTrashed().apply {
             putString(ContentResolver.QUERY_ARG_SQL_SELECTION,
                 "${Columns.GENERATION_ADDED} = ? AND ${Columns.GENERATION_MODIFIED} = ? " +
                     "AND ${Columns.IS_TRASHED} = ? AND ${Columns.IS_PENDING} = 0")
             putStringArray(ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS, arrayOf(
                 before.added.toString(), before.modified.toString(), if (before.trashed) "1" else "0"))
         }
-        return resolver.update(uri, values, args) == 1
-    }
 
     fun nameAvailable(uri: Uri, row: MediaRow): Boolean {
         if (Build.VERSION.SDK_INT < 30) return false

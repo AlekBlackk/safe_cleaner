@@ -48,4 +48,82 @@ class CleanupTest {
         val keeperAsReview = complete.copy(entry = keeper)
         assertTrue(selectedForCleanup(listOf(finding, keeperAsReview), setOf(keeper.id)).isEmpty())
     }
+
+    @Test fun directReviewRequiresSupportedFormatAndPreservesKeepers() {
+        val archive = entry("sample.zip").copy(
+            id = ObjectId(SourceKind.SHARED_STORAGE, "archive"),
+            scope = AccessScope(SourceKind.SHARED_STORAGE, "volume"),
+            relativePath = "Download", canonicalKey = "local:primary:Download/sample.zip", mimeType = "application/zip",
+        )
+        val snapshot = ContentSnapshot(FileStamp(pair.candidate, 10, 1, 1), "sha")
+        val review = Finding(archive, Category.DOWNLOAD, SafetyLevel.REVIEW, "", cleanupSnapshot = snapshot)
+        assertTrue(isDirectDeletionCandidate(review))
+        assertFalse(isDirectDeletionCandidate(review.copy(entry = archive.copy(name = "sample.backup.zip"))))
+        assertFalse(isDirectDeletionCandidate(review.copy(entry = archive.copy(name = "sample.mp4"))))
+        assertFalse(isDirectDeletionCandidate(review.copy(category = Category.KEEPER)))
+        assertFalse(isDirectDeletionCandidate(review.copy(entry = archive.copy(id = first.id))))
+    }
+
+    @Test fun directExactCopyOfAnyUserFileRequiresPairedStamps() {
+        val document = entry("sample.pdf").copy(id = ObjectId(SourceKind.SHARED_STORAGE, "document"),
+            relativePath = "Download", canonicalKey = "local:primary:Download/sample.pdf",
+            mimeType = "application/pdf")
+        val copy = finding.copy(entry = document)
+        val evidence = finding.duplicate!!.copy(
+            candidateStamp = FileStamp(pair.candidate, 10, 1, 1),
+            keeperStamp = FileStamp(pair.keeper, 10, 1, 1),
+        )
+        assertFalse(isDirectDeletionCandidate(copy))
+        assertTrue(isDirectDeletionCandidate(copy.copy(duplicate = evidence)))
+        assertFalse(isDirectDeletionCandidate(copy.copy(duplicate = evidence, entry = document.copy(name = "vault.pem"))))
+        assertNull(validateCopy(copy, listOf(document, keeper), emptyList(), pair))
+    }
+
+    @Test fun keepingADifferentCopyRebasesEverySiblingAndProtectsTheNewKeeper() {
+        val third = entry("third.png")
+        val report = duplicateReport(third)
+        val inventory = InventoryResult(report.findings.map { it.entry }, emptyList(), false)
+        val result = requireNotNull(chooseDuplicateKeeper(report, inventory, first.id))
+        assertEquals(listOf(Category.EXACT_COPY, Category.KEEPER, Category.EXACT_COPY), result.findings.map { it.category })
+        val ready = selectedForCleanup(result.findings, setOf(keeper.id, third.id))
+        assertEquals(listOf(keeper, third), ready.map { it.entry })
+        assertTrue(ready.all { it.duplicate?.keeper == first && it.duplicate.keeperFile == pair.candidate })
+        assertEquals(report.findings[1].duplicate?.keeperStamp, ready[0].duplicate?.candidateStamp)
+        assertTrue(selectedForCleanup(result.findings, setOf(first.id)).isEmpty())
+    }
+
+    @Test fun keeperSwitchRefusesIncompleteOrAliasedSiblingsAndProtectedOldKeeper() {
+        val report = duplicateReport(entry("third.png"))
+        val inventory = InventoryResult(report.findings.map { it.entry }, emptyList(), false)
+        val (oldKeeper, candidate, sibling) = report.findings
+        val evidence = sibling.duplicate!!
+        for (invalidSibling in listOf(
+            evidence.copy(candidateFile = pair.candidate, candidateStamp = candidate.duplicate!!.candidateStamp),
+            evidence.copy(keeperStamp = evidence.keeperStamp!!.copy(changedNs = 2)),
+            evidence.copy(candidateStamp = null),
+        )) {
+            assertNull(chooseDuplicateKeeper(report.copy(findings = listOf(
+                oldKeeper, candidate, sibling.copy(duplicate = invalidSibling),
+            )), inventory, first.id))
+        }
+        assertNull(chooseDuplicateKeeper(report.copy(findings = listOf(
+            oldKeeper.copy(category = Category.PROTECTED), candidate, sibling,
+        )), inventory, first.id))
+    }
+
+    private fun duplicateReport(third: InventoryEntry): AnalysisResult {
+        val oldKeeper = Finding(keeper, Category.KEEPER, SafetyLevel.PROTECTED, "")
+        val evidence = finding.duplicate!!.copy(
+            candidateStamp = FileStamp(pair.candidate, 10, 1, 1),
+            keeperStamp = FileStamp(pair.keeper, 10, 1, 1),
+        )
+        val thirdFile = BackingFile(5, 3)
+        return AnalysisResult(listOf(
+            oldKeeper,
+            finding.copy(duplicate = evidence),
+            finding.copy(entry = third, duplicate = evidence.copy(
+                candidateFile = thirdFile, candidateStamp = FileStamp(thirdFile, 10, 1, 1),
+            )),
+        ), rulesVersion = 1)
+    }
 }

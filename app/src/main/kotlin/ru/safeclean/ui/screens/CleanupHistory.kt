@@ -1,122 +1,142 @@
 package ru.safeclean.ui.screens
 
+import android.content.ContentResolver
+import android.net.Uri
+import android.provider.MediaStore
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.unit.dp
 import ru.safeclean.core.CleanupOutcome
+import ru.safeclean.core.InventoryEntry
 import ru.safeclean.core.SourceKind
 import ru.safeclean.persistence.SafeCleanDatabase.Action
 import ru.safeclean.storage.CleanupItem
 import ru.safeclean.storage.CleanupKind
-import ru.safeclean.storage.isRestorableTrash
-import ru.safeclean.ui.components.formatBytes
+import ru.safeclean.storage.activeTrashSnapshot
+import ru.safeclean.storage.clearableHistoryIds
+import ru.safeclean.ui.components.BadgeTone
+import ru.safeclean.ui.components.ConfirmationDialog
+import ru.safeclean.ui.components.ConfirmationDivider
+import ru.safeclean.ui.components.ConfirmationFileRow
+import ru.safeclean.ui.components.ConfirmationFileSummary
+import ru.safeclean.ui.components.ConfirmationHint
+import ru.safeclean.ui.components.SecondaryAction
+import ru.safeclean.ui.components.SectionCard
+import ru.safeclean.ui.components.StatusBadge
 import ru.safeclean.ui.components.displayName
+import ru.safeclean.ui.components.formatBytes
+import ru.safeclean.ui.theme.SafeCleanSpacing
+import ru.safeclean.ui.theme.TabularNumberStyle
 import java.text.DateFormat
 import java.util.Date
 import java.util.Locale
 
-internal fun CleanupKind.label() = when (this) {
-    CleanupKind.TRASH -> "Переместить в корзину"
-    CleanupKind.CLEAR_PREVIEW -> "Очистить эскизы"
+internal fun CleanupKind.label(singleFile: Boolean = false) = when (this) {
+    CleanupKind.TRASH, CleanupKind.TRASH_FILE -> "Переместить в корзину"
+    CleanupKind.CLEAR_PREVIEW -> if (singleFile) "Очистить эскиз" else "Очистить эскизы"
+    CleanupKind.DELETE_FILE, CleanupKind.DELETE_MEDIA -> "Удалить навсегда"
     CleanupKind.RESTORE -> "Восстановить"
 }
 
+internal fun CleanupKind.isPermanentDeletion(): Boolean =
+    this == CleanupKind.DELETE_FILE || this == CleanupKind.DELETE_MEDIA
+
+internal fun CleanupKind.removesInventoryEntry(): Boolean =
+    isPermanentDeletion() || this == CleanupKind.TRASH || this == CleanupKind.TRASH_FILE || this == CleanupKind.CLEAR_PREVIEW
+
 @Composable
 internal fun CleanupConfirmation(items: List<CleanupItem>, onDismiss: () -> Unit, confirm: () -> Unit) {
-    val kind = items.first().kind
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(kind.label()) },
-        text = {
-            Column(Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (kind == CleanupKind.TRASH) Text("Android спросит доступ на изменение выбранных файлов. Срок хранения определяет система.")
-                if (kind == CleanupKind.CLEAR_PREVIEW) Text("Эскизы удаляются сразу. SafeClean сможет создать их снова при просмотре.")
-                Text("Выбрано ${items.size} · ${formatBytes(items.sumOf { it.entry.sizeBytes ?: 0 })}")
-                for (item in items) {
-                    Text("${item.entry.displayName} · ${formatBytes(item.entry.sizeBytes ?: 0)}", style = MaterialTheme.typography.titleMedium)
-                    Text(item.entry.locationLabel())
-                    item.finding.duplicate?.keeper?.let { keeper ->
-                        Text("Останется · ${keeper.displayName}", style = MaterialTheme.typography.labelLarge)
-                        Text(keeper.locationLabel())
+    if (items.isNotEmpty() && items.all { it.kind == CleanupKind.TRASH || it.kind == CleanupKind.TRASH_FILE }) {
+        TrashMoveConfirmation(items, onDismiss, confirm)
+        return
+    }
+    val kinds = items.mapTo(mutableSetOf()) { it.kind }
+    val singleFile = items.size == 1
+    val allPreview = kinds == setOf(CleanupKind.CLEAR_PREVIEW)
+    val allPermanent = kinds.isNotEmpty() && kinds.all { it.isPermanentDeletion() }
+    val hasPermanent = kinds.any { it.isPermanentDeletion() }
+    val title = when {
+        allPreview -> "${CleanupKind.CLEAR_PREVIEW.label(singleFile)}?"
+        allPermanent -> if (singleFile) "Удалить файл навсегда?" else "Удалить файлы навсегда?"
+        else -> "Применить выбранные действия?"
+    }
+    val confirmLabel = when {
+        allPreview -> CleanupKind.CLEAR_PREVIEW.label(singleFile)
+        allPermanent -> "Удалить навсегда"
+        else -> "Применить"
+    }
+    val totalBytes = items.sumOf { it.entry.sizeBytes ?: 0L }
+    val rows = remember(items) { items.map { item -> item to item.entry.confirmationLocationLabel() } }
+    val matchingRows = remember(rows) { rows.groupBy { (item, location) -> item.entry.displayName to location } }
+    val actionGroups = remember(rows) { rows.groupBy { (item, _) -> item.kind.label() }.values }
+    val typography = MaterialTheme.typography
+    val colors = MaterialTheme.colorScheme
+    ConfirmationDialog(
+        title = title,
+        confirmLabel = confirmLabel,
+        onDismiss = onDismiss,
+        onConfirm = confirm,
+        destructive = hasPermanent,
+    ) {
+        LazyColumn(Modifier.heightIn(max = 320.dp)) {
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(SafeCleanSpacing.titleToContent)) {
+                    ConfirmationFileSummary(items.size, totalBytes)
+                    if (hasPermanent) {
+                        val permanentCount = items.count { it.kind.isPermanentDeletion() }
+                        val hint = when {
+                            allPermanent && singleFile -> "Восстановить файл нельзя."
+                            allPermanent -> "Восстановить файлы нельзя."
+                            permanentCount == 1 -> "Файл из раздела «Удалить навсегда» восстановить нельзя."
+                            else -> "Файлы из раздела «Удалить навсегда» восстановить нельзя."
+                        }
+                        ConfirmationHint(hint)
+                    }
+                    if (actionGroups.size == 1) CleanupActionHints(kinds, singleFile)
+                }
+                if (actionGroups.size == 1) ConfirmationDivider()
+            }
+            actionGroups.forEach { group ->
+                if (actionGroups.size > 1) {
+                    item {
+                        Column(verticalArrangement = Arrangement.spacedBy(SafeCleanSpacing.tightGap)) {
+                            ConfirmationDivider()
+                            Text(
+                                group.first().first.kind.label(singleFile = group.size == 1),
+                                Modifier.semantics { heading() },
+                                style = typography.labelLarge,
+                                color = colors.onSurface,
+                            )
+                            CleanupActionHints(group.mapTo(mutableSetOf()) { it.first.kind }, group.size == 1)
+                            Spacer(Modifier.height(SafeCleanSpacing.tightGap))
+                        }
                     }
                 }
-            }
-        },
-        confirmButton = { TextButton(onClick = confirm) { Text(kind.label()) } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Отмена") } },
-    )
-}
-
-@Composable
-internal fun CleanupHistory(
-    state: CleanupState, originalMediaAccess: Boolean, requestOriginals: () -> Unit,
-    restore: (Action) -> Unit, showTrash: Boolean = false, openTrash: () -> Unit = {},
-) {
-    var selected by remember { mutableStateOf<Action?>(null) }
-    selected?.let { action ->
-        AlertDialog(
-            onDismissRequest = { selected = null },
-            title = { Text("Восстановить файл") },
-            text = { Text("«${action.name}» вернётся в исходную папку, если имя свободно. Android запросит доступ.") },
-            confirmButton = {
-                TextButton(onClick = {
-                    restore(action)
-                    selected = null
-                }) { Text("Восстановить") }
-            },
-            dismissButton = { TextButton(onClick = { selected = null }) { Text("Отмена") } },
-        )
-    }
-    val trash = state.history.filter {
-        it.status in setOf(CleanupOutcome.SUCCESS.name, CleanupOutcome.STATE_OBSERVED.name) &&
-            it.kind in setOf(CleanupKind.TRASH.name, CleanupKind.RESTORE.name)
-    }.distinctBy { it.uri }.filter { it.isRestorableTrash() }
-    val rows = if (showTrash) trash else state.history
-    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
-        LazyColumn(Modifier.widthIn(max = 660.dp).fillMaxSize(),
-            contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            item {
-
-                if (!showTrash) OutlinedButton(onClick = openTrash, enabled = !state.busy,
-                    modifier = Modifier.heightIn(min = 48.dp)) {
-                    Text("Открыть корзину")
-                }
-
-                if (state.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-                state.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                if (rows.isEmpty() && !state.busy) Text(if (showTrash) "В корзине SafeClean пока нет файлов."
-                    else "Подтверждённых запросов на очистку ещё нет.")
-                if (showTrash && rows.isNotEmpty())
-                    Text("В корзине по журналу · ${formatBytes(rows.sumOf { it.sizeBytes })}")
-                if (showTrash && rows.isNotEmpty() && !originalMediaAccess)
-                    TextButton(onClick = requestOriginals, enabled = !state.busy) { Text("Разрешить проверку оригиналов") }
-            }
-            items(rows, key = { it.id }) { row ->
-                Surface(shape = RoundedCornerShape(16.dp)) {
-                    Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(row.displayName(), style = MaterialTheme.typography.titleMedium)
-                        Text("${CleanupKind.valueOf(row.kind).label()} · ${formatBytes(row.sizeBytes)}")
-                        Text("${sourceLabel(row.source)} · ${date(row.createdMillis)}")
-                        Text(outcomeLabel(row))
-                        if (showTrash) {
-                            row.expiresMillis?.let { Text("Хранится до ${date(it)}") }
-                            TextButton(onClick = { selected = row }, enabled = !state.busy && originalMediaAccess) {
-                                Text("Восстановить")
+                items(group) { (item, location) ->
+                    ConfirmationFileRow(item.entry.displayName, item.entry.sizeBytes) {
+                        ConfirmationHint(location, secondary = true)
+                        val matches = matchingRows.getValue(item.entry.displayName to location)
+                        if (matches.size > 1) {
+                            val id = item.entry.id
+                            val sameUriInAnotherSource = matches.any { (other, _) ->
+                                other.entry.id.uri == id.uri && other.entry.id.kind != id.kind
                             }
+                            ConfirmationHint(
+                                if (sameUriInAnotherSource) "${sourceLabel(id.kind.name)} · ${id.uri}" else id.uri,
+                                secondary = true,
+                            )
+                        }
+                        item.finding.duplicate?.keeper?.takeUnless { item.manual }?.let { keeper ->
+                            Text("Останется · ${keeper.displayName}", style = typography.labelLarge)
+                            ConfirmationHint(keeper.locationLabel(), secondary = true)
                         }
                     }
                 }
@@ -125,23 +145,189 @@ internal fun CleanupHistory(
     }
 }
 
-private fun date(time: Long) =
+@Composable
+private fun CleanupActionHints(kinds: Set<CleanupKind>, singleFile: Boolean) {
+    if (CleanupKind.TRASH_FILE in kinds) {
+        val hint = when {
+            CleanupKind.TRASH in kinds -> "Обычные файлы можно восстановить из корзины SafeClean."
+            singleFile -> "Файл можно восстановить из корзины."
+            else -> "Файлы можно восстановить из корзины."
+        }
+        ConfirmationHint(hint, secondary = true)
+    }
+    if (CleanupKind.TRASH in kinds) {
+        ConfirmationHint("Android запросит подтверждение для медиа и задаёт срок хранения.", secondary = true)
+    }
+    if (CleanupKind.DELETE_MEDIA in kinds) {
+        ConfirmationHint("Android запросит подтверждение для медиафайлов.", secondary = true)
+    }
+    if (CleanupKind.CLEAR_PREVIEW in kinds) {
+        ConfirmationHint(
+            if (singleFile) "Эскиз удалится сразу и создастся снова при просмотре."
+            else "Эскизы удалятся сразу и создадутся снова при просмотре.",
+            secondary = true,
+        )
+    }
+    if (CleanupKind.RESTORE in kinds) {
+        ConfirmationHint(
+            if (singleFile) "Файл вернётся в исходную папку, если имя свободно."
+            else "Файлы вернутся в исходные папки, если имена свободны.",
+            secondary = true,
+        )
+    }
+}
+
+private fun InventoryEntry.confirmationLocationLabel(): String {
+    if (id.kind != SourceKind.MEDIA_STORE) return locationLabel()
+    val folder = relativePath?.trim('/')
+    val path = if (folder.isNullOrEmpty()) name else "$folder/$name"
+    val disk = canonicalKey?.takeIf { it.startsWith("local:") }?.removePrefix("local:")
+        ?.takeIf { folder != null && it.substringAfter(':', "") == path }
+        ?.substringBefore(':')?.takeIf(String::isNotBlank)
+    val uri = Uri.parse(id.uri)
+    val volume = disk ?: uri.takeIf {
+        it.scheme == ContentResolver.SCHEME_CONTENT && it.authority == MediaStore.AUTHORITY &&
+            it.pathSegments.size >= 3 && it.lastPathSegment?.toLongOrNull() != null
+    }?.pathSegments?.firstOrNull()
+    val volumeLabel = when (volume) {
+        "primary", MediaStore.VOLUME_EXTERNAL_PRIMARY -> "Внутреннее хранилище"
+        MediaStore.VOLUME_INTERNAL -> "Системная медиатека"
+        null, "", MediaStore.VOLUME_EXTERNAL -> return locationLabel()
+        else -> "Том $volume"
+    }
+    return if (folder == null) volumeLabel else "$volumeLabel / ${folder.ifEmpty { "Корень тома" }}"
+}
+
+@Composable
+internal fun JournalScreen(
+    state: CleanupState,
+    clearHistory: () -> Unit,
+    openTrash: () -> Unit,
+) {
+    val activeIds = remember(state.history) {
+        activeTrashSnapshot(state.history).items.mapTo(hashSetOf()) { it.id }
+    }
+    val canClear = remember(state.history) {
+        clearableHistoryIds(state.history).isNotEmpty()
+    }
+    var confirmClear by rememberSaveable { mutableStateOf(false) }
+
+    if (confirmClear) {
+        ConfirmationDialog(
+            title = "Очистить журнал?",
+            confirmLabel = "Очистить",
+            onDismiss = { confirmClear = false },
+            onConfirm = {
+                confirmClear = false
+                clearHistory()
+            },
+            destructive = true,
+            confirmEnabled = !state.busy,
+        ) {
+            Text("Удалятся только завершённые записи журнала. Файлы останутся в корзине.")
+        }
+    }
+
+    val colors = MaterialTheme.colorScheme
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+        LazyColumn(
+            Modifier.widthIn(max = 660.dp).fillMaxSize(),
+            contentPadding = PaddingValues(
+                start = SafeCleanSpacing.screenHorizontal,
+                end = SafeCleanSpacing.screenHorizontal,
+                top = SafeCleanSpacing.screenTop,
+                bottom = SafeCleanSpacing.screenBottom,
+            ),
+            verticalArrangement = Arrangement.spacedBy(SafeCleanSpacing.itemGap),
+        ) {
+            item {
+                Column(
+                    Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(SafeCleanSpacing.itemGap),
+                ) {
+                    if (canClear) {
+                        SecondaryAction(
+                            label = "Очистить журнал",
+                            onClick = { confirmClear = true },
+                            enabled = !state.busy,
+                        )
+                    }
+                    if (state.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+                    state.error?.let {
+                        Text(it, color = colors.error, style = MaterialTheme.typography.bodyMedium)
+                    }
+                    if (state.history.isEmpty() && !state.busy) {
+                        SectionCard {
+                            Column(verticalArrangement = Arrangement.spacedBy(SafeCleanSpacing.tightGap)) {
+                                Text("Журнал пуст", style = MaterialTheme.typography.titleMedium)
+                                Text(
+                                    "Подтверждённых операций с файлами ещё нет.",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = colors.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            items(state.history, key = { it.id }) { row ->
+                val inTrash = row.id in activeIds
+                SectionCard(onClick = if (inTrash && !state.busy) openTrash else null) {
+                    Column(verticalArrangement = Arrangement.spacedBy(SafeCleanSpacing.tightGap)) {
+                        Text(row.displayName(), style = MaterialTheme.typography.titleMedium)
+                        StatusBadge(outcomeLabel(row), outcomeTone(row))
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(SafeCleanSpacing.tightGap)) {
+                        Text(
+                            "${CleanupKind.valueOf(row.kind).label(singleFile = true)} · ${formatBytes(row.sizeBytes)}",
+                            style = MaterialTheme.typography.bodyMedium.merge(TabularNumberStyle),
+                            color = colors.onSurfaceVariant,
+                        )
+                        Text(
+                            "${sourceLabel(row.source)} · ${formatActionDate(row.createdMillis)}",
+                            style = MaterialTheme.typography.bodyMedium.merge(TabularNumberStyle),
+                            color = colors.onSurfaceVariant,
+                        )
+                        if (inTrash) {
+                            Text(
+                                "Сейчас в корзине — нажмите, чтобы открыть",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = colors.primary,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+internal fun formatActionDate(time: Long): String =
     DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT, Locale.forLanguageTag("ru-RU")).format(Date(time))
 
-
-
-private fun sourceLabel(source: String) = when (SourceKind.valueOf(source)) {
+internal fun sourceLabel(source: String): String = when (SourceKind.valueOf(source)) {
     SourceKind.MEDIA_STORE -> "Медиатека Android"
+    SourceKind.SHARED_STORAGE -> "Общее хранилище"
     SourceKind.SAF -> "Выбранная папка"
     SourceKind.PREVIEW_CACHE -> "Эскизы SafeClean"
 }
 
-internal fun outcomeLabel(row: Action) = when (CleanupOutcome.valueOf(row.status)) {
+internal fun outcomeTone(row: Action): BadgeTone = when (CleanupOutcome.valueOf(row.status)) {
+    CleanupOutcome.SUCCESS ->
+        if (CleanupKind.valueOf(row.kind).isPermanentDeletion()) BadgeTone.NEUTRAL else BadgeTone.POSITIVE
+    CleanupOutcome.DENIED, CleanupOutcome.CANCELLED -> BadgeTone.DANGER
+    CleanupOutcome.CHANGED, CleanupOutcome.CONFLICT, CleanupOutcome.PROTECTED,
+    CleanupOutcome.UNCERTAIN, CleanupOutcome.STATE_OBSERVED -> BadgeTone.CAUTION
+    CleanupOutcome.WAITING, CleanupOutcome.APPLYING, CleanupOutcome.UNAVAILABLE -> BadgeTone.NEUTRAL
+}
+
+internal fun outcomeLabel(row: Action): String = when (CleanupOutcome.valueOf(row.status)) {
     CleanupOutcome.WAITING -> "Ожидает разрешения"
     CleanupOutcome.APPLYING -> "Проверяется"
     CleanupOutcome.SUCCESS -> when (CleanupKind.valueOf(row.kind)) {
-        CleanupKind.TRASH -> "В корзине"
+        CleanupKind.TRASH, CleanupKind.TRASH_FILE -> "В корзине"
         CleanupKind.CLEAR_PREVIEW -> "Эскиз очищен"
+        CleanupKind.DELETE_FILE, CleanupKind.DELETE_MEDIA -> "Удалён навсегда"
         CleanupKind.RESTORE -> "Восстановлен"
     }
     CleanupOutcome.CANCELLED -> "Запрос отменён при завершении приложения"
@@ -152,41 +338,13 @@ internal fun outcomeLabel(row: Action) = when (CleanupOutcome.valueOf(row.status
     CleanupOutcome.UNAVAILABLE -> "Действие недоступно"
     CleanupOutcome.UNCERTAIN -> "Исход не подтверждён"
     CleanupOutcome.STATE_OBSERVED -> when (CleanupKind.valueOf(row.kind)) {
-        CleanupKind.TRASH -> "Файл найден в корзине после прерывания"
+        CleanupKind.TRASH, CleanupKind.TRASH_FILE -> "Файл найден в корзине после прерывания"
         CleanupKind.RESTORE -> "Файл найден в исходной папке после прерывания"
+        CleanupKind.DELETE_MEDIA -> "Удалено из медиатеки"
+        CleanupKind.DELETE_FILE -> "Удалён из корзины"
         CleanupKind.CLEAR_PREVIEW -> "Исход не подтверждён"
     }
 }
 
-
-private fun Action.displayName() = if (source == SourceKind.PREVIEW_CACHE.name) "Эскиз SafeClean" else name
-
-@Composable
-internal fun CleanupSummary(rows: List<Action>, openHistory: () -> Unit, openTrash: () -> Unit, enabled: Boolean) {
-    var expanded by rememberSaveable { mutableStateOf(false) }
-    Surface(shape = RoundedCornerShape(20.dp),
-        color = MaterialTheme.colorScheme.primaryContainer) {
-        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("Итог очистки", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLarge)
-            val success = rows.filter { it.status == CleanupOutcome.SUCCESS.name }
-            val moved = success.filter { it.kind == CleanupKind.TRASH.name }
-            val deleted = success.filter { it.kind == CleanupKind.CLEAR_PREVIEW.name }
-            Text("Подтверждено: ${success.size} из ${rows.size}",
-                Modifier.semantics { liveRegion = LiveRegionMode.Polite })
-            val incomplete = rows.filter { it.status != CleanupOutcome.SUCCESS.name }
-            if (incomplete.isNotEmpty()) {
-                for ((reason, actions) in incomplete.groupBy(::outcomeLabel)) {
-                    Text("$reason · ${actions.size}")
-                }
-            }
-            if (moved.isNotEmpty()) Text("В корзине · ${formatBytes(moved.sumOf { it.sizeBytes })}")
-            if (deleted.isNotEmpty()) Text("Освобождено · ${formatBytes(deleted.sumOf { it.sizeBytes })}")
-            if (expanded) for (row in rows) Text("${row.displayName()} · ${outcomeLabel(row)}")
-            TextButton(onClick = { expanded = !expanded }) {
-                Text(if (expanded) "Скрыть подробности" else "Показать файлы")
-            }
-            TextButton(onClick = openHistory, enabled = enabled) { Text("Открыть историю") }
-            if (moved.isNotEmpty()) TextButton(onClick = openTrash, enabled = enabled) { Text("Открыть корзину") }
-        }
-    }
-}
+internal fun Action.displayName(): String =
+    if (source == SourceKind.PREVIEW_CACHE.name) "Эскиз SafeClean" else name

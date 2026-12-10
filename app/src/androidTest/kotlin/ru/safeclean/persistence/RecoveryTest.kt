@@ -8,8 +8,13 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import ru.safeclean.core.BackingFile
 import ru.safeclean.core.CleanupOutcome
+import ru.safeclean.core.FileStamp
+import ru.safeclean.core.SourceKind
+import ru.safeclean.storage.CleanupKind
 import ru.safeclean.storage.CleanupOperations
+import ru.safeclean.storage.FileTrashEvidence
 import ru.safeclean.storage.MediaEvidence
 import ru.safeclean.storage.MediaRow
 import ru.safeclean.storage.isRestorableTrash
@@ -68,6 +73,55 @@ class RecoveryTest {
         observed.kind = "RESTORE"
         observed.status = CleanupOutcome.STATE_OBSERVED.name
         assertFalse(observed.isRestorableTrash(now = 1000L))
+    }
+
+    @Test
+    fun clearFinishedHistoryRetainsActiveTrashAndUnresolvedActions() {
+        val dbName = "clear-history-fixture-${UUID.randomUUID()}.db"
+        try {
+            openFixture(dbName) { database ->
+                val denied = SafeCleanDatabase.Action().apply {
+                    kind = CleanupKind.TRASH_FILE.name
+                    source = SourceKind.SHARED_STORAGE.name
+                    uri = "file:///storage/emulated/0/Download/denied.txt"
+                    name = "denied.txt"
+                    status = CleanupOutcome.DENIED.name
+                    sizeBytes = 12
+                }
+                val activeTrash = SafeCleanDatabase.Action().apply {
+                    kind = CleanupKind.TRASH_FILE.name
+                    source = SourceKind.SHARED_STORAGE.name
+                    uri = "file:///storage/emulated/0/Download/active.txt"
+                    name = "active.txt"
+                    status = CleanupOutcome.SUCCESS.name
+                    sizeBytes = 12
+                    evidence = FileTrashEvidence(
+                        volume = "primary",
+                        scopeUri = "file:///storage/emulated/0",
+                        relativePath = "Download/active.txt",
+                        trashName = "2.trash",
+                        sha256 = "b".repeat(64),
+                        stamp = FileStamp(BackingFile(1L, 42L), 12L, 1_000_000_000L, 1_000_000_000L),
+                    ).encode()
+                }
+                val uncertain = SafeCleanDatabase.Action().apply {
+                    kind = CleanupKind.DELETE_FILE.name
+                    source = SourceKind.SHARED_STORAGE.name
+                    uri = "file:///storage/emulated/0/Download/uncertain.txt"
+                    name = "uncertain.txt"
+                    status = CleanupOutcome.UNCERTAIN.name
+                    sizeBytes = 12
+                }
+                database.cleanup().record(listOf(denied, activeTrash, uncertain))
+                val operations = CleanupOperations(context, database.cleanup())
+                operations.clearFinishedHistory()
+                val remaining = operations.history()
+                assertEquals(listOf("uncertain.txt", "active.txt"), remaining.map { it.name })
+                assertEquals(listOf("UNCERTAIN", "SUCCESS"), remaining.map { it.status })
+            }
+        } finally {
+            context.deleteDatabase(dbName)
+        }
     }
 
     private fun openFixture(name: String, check: (SafeCleanDatabase) -> Unit) {

@@ -37,6 +37,121 @@ class AnalysisTest {
         FileAnalyzer(reader).analyze(InventoryResult(entries, skips, cancelled), excluded,
             AnalysisRules(), now, {}).findings
 
+    @Test fun progressCountsCompletedWorkForEachAnalysisStage() {
+        val keeper = entry("Pictures/original.png", "image/png")
+        val duplicate = entry("Pictures/copy.png", "image/png")
+        val noDigest = entry("Pictures/other.txt")
+        val singleSize = entry("Pictures/large.png", "image/png", size = 200L * 1024 * 1024)
+        reader.content[keeper.id] = "same"
+        reader.content[duplicate.id] = "same"
+        reader.backing[keeper.id] = BackingFile(5, 1)
+        reader.backing[duplicate.id] = BackingFile(5, 2)
+
+        val events = mutableListOf<Triple<AnalysisStage, Int, Int>>()
+        val files = listOf(keeper, duplicate, noDigest, singleSize)
+        FileAnalyzer(reader).analyze(InventoryResult(files, emptyList(), false), emptyList(),
+            AnalysisRules(), now, {}, onProgress = { stage, completed, total ->
+                events += Triple(stage, completed, total)
+            })
+
+        val totals = listOf(
+            AnalysisStage.CLASSIFICATION to 4, AnalysisStage.DUPLICATE_HASHING to 3,
+            AnalysisStage.DUPLICATE_COMPARISON to 1, AnalysisStage.SIMILAR_PHOTOS to 2,
+        )
+        assertEquals(totals.flatMap { (stage, total) ->
+            (0..total).map { completed -> Triple(stage, completed, total) }
+        }, events)
+    }
+
+    @Test fun temporaryFilesRequireAgeAndContextAndRespectExclusions() {
+        fun shared(path: String, modified: Long = 1): InventoryEntry {
+            val file = entry(path, null)
+            return file.copy(
+                id = ObjectId(SourceKind.SHARED_STORAGE, path),
+                scope = AccessScope(SourceKind.SHARED_STORAGE, "root"),
+                modifiedMillis = modified,
+            )
+        }
+        val old = shared("Download/old.tmp")
+        val fresh = shared("Download/fresh.tmp", now)
+        val outside = shared("Pictures/old.tmp")
+        val protected = shared("Download/backup/old.tmp")
+        val findings = analyze(listOf(old, fresh, outside, protected))
+        assertEquals(Category.TEMPORARY, findings[0].category)
+        assertEquals(SafetyLevel.REVIEW, findings[0].level)
+        assertEquals(listOf(Category.UNKNOWN, Category.UNKNOWN, Category.PROTECTED),
+            findings.drop(1).map { it.category })
+    }
+
+    @Test fun tachiyomiBackupsRemainProtectedEvenWhenTheirContentsMatch() {
+        val backups = listOf(entry("Download/old.TACHIBK"), entry("Download/new.tachibk"))
+        backups.forEachIndexed { index, file ->
+            reader.content[file.id] = "same"
+            reader.backing[file.id] = BackingFile(5, index.toLong() + 1)
+        }
+        val findings = analyze(backups)
+        assertTrue(findings.all { it.category == Category.PROTECTED })
+        assertEquals(1, findings.count { it.duplicate != null })
+        assertTrue(findings.all { "Tachiyomi" in it.explanation })
+    }
+
+    @Test fun whatsappDocumentsCanBeSelectedWhenTheyAreVerifiedExactCopies() {
+        val results = matchingFiles(
+            "WhatsApp/Media/WhatsApp Documents/fixture.pdf",
+            "Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Documents/fixture.pdf",
+            mime = "application/pdf",
+        )
+        assertEquals(listOf(Category.EXACT_COPY, Category.KEEPER), results.map { it.category })
+        assertEquals(results[1].entry, results[0].duplicate?.keeper)
+        assertEquals(listOf(results[0]), selectedForCleanup(results, setOf(results[0].entry.id)))
+    }
+
+    @Test fun galleryTrashVideosExposeReadOnlyDuplicateEvidence() {
+        val results = matchingFiles(
+            "Android/.Trash/com.sec.android.gallery3d/a.mp4",
+            "Android/.Trash/com.sec.android.gallery3d/b.mp4",
+            mime = "video/mp4",
+        )
+        assertTrue(results.all { it.category == Category.PROTECTED && it.level == SafetyLevel.PROTECTED })
+        assertEquals(results[0].entry, results[1].duplicate?.keeper)
+        assertTrue(results.all { it.explanation == "Файл находится в корзине." })
+        assertTrue(selectedForCleanup(results, setOf(results[1].entry.id)).isEmpty())
+    }
+
+    @Test fun trashFilesCannotBecomeTheKeeperForALiveCopy() {
+        val results = matchingFiles(
+            "Android/.Trash/com.sec.android.gallery3d/a.mp4",
+            "DCIM/.trashed-12345-b.mp4",
+            "DCIM/c.mp4",
+            "Download/d.mp4",
+            mime = "video/mp4",
+        )
+        assertEquals(listOf(Category.PROTECTED, Category.PROTECTED, Category.KEEPER, Category.EXACT_COPY),
+            results.map { it.category })
+        assertEquals(results[2].entry, results[0].duplicate?.keeper)
+        assertEquals(results[2].entry, results[1].duplicate?.keeper)
+        assertEquals(results[2].entry, results[3].duplicate?.keeper)
+        assertEquals(listOf(results[3]), selectedForCleanup(results, setOf(results[0].entry.id, results[3].entry.id)))
+    }
+
+    @Test fun protectedDuplicatesWithUnconfirmedIdentityRemainSeparate() {
+        val files = listOf(entry("A/a.pdf"), entry("B/b.pdf"))
+        files.forEach { file ->
+            reader.content[file.id] = "same"
+            reader.backing[file.id] = BackingFile(5, 1)
+        }
+        assertTrue(analyze(files).all { it.duplicate == null && it.level == SafetyLevel.PROTECTED })
+    }
+
+    private fun matchingFiles(vararg paths: String, mime: String): List<Finding> {
+        val files = paths.map { entry(it, mime) }
+        files.forEachIndexed { index, file ->
+            reader.content[file.id] = "same"
+            reader.backing[file.id] = BackingFile(5, index + 1L)
+        }
+        return analyze(files)
+    }
+
     @Test fun keeperRemainsOutsideDownloadsRegardlessOfProviderOrder() {
         val original = entry("Documents/fixture/Originals/lighthouse.png", "image/png")
         val copy = entry("Documents/fixture/Downloads/lighthouse-copy.png", "image/png")
@@ -122,7 +237,7 @@ class AnalysisTest {
     }
 
     @Test fun aliasOfASecondProtectedFileCannotBecomeAnActionableCopy() {
-        val files = listOf(entry("Download/a.pdf"), entry("Download/b.pdf"), entry("Download/media.txt"))
+        val files = listOf(entry("Download/a.backup"), entry("Download/b.backup"), entry("Download/media.txt"))
         files.forEachIndexed { index, file ->
             reader.content[file.id] = "same"
             reader.backing[file.id] = BackingFile(7, if (index == 0) 10 else 11)
@@ -219,13 +334,61 @@ class AnalysisTest {
         }
     }
 
-    @Test fun documentsSecretsAndSettingsStayProtectedEvenWhenOldLargeOrDuplicated() {
+    @Test fun documentsBecomeCandidatesOnlyWhenMatchedButSecretsAndSettingsStayProtected() {
         val paths = listOf("Download/contract.pdf", "Download/vault.kdbx", "Documents/letter.txt", "keys/note")
         val files = paths.map { entry(it, "text/plain", 400_000_000L) }
+        assertTrue(analyze(files).all { it.category == Category.PROTECTED })
         files.forEachIndexed { index, file ->
             reader.content[file.id] = "same"
             reader.backing[file.id] = BackingFile(5, index + 1L)
         }
-        assertTrue(analyze(files).all { it.category == Category.PROTECTED && it.duplicate == null })
+        val findings = analyze(files)
+        assertEquals(listOf(Category.EXACT_COPY, Category.PROTECTED, Category.EXACT_COPY, Category.PROTECTED),
+            findings.map { it.category })
+        assertEquals(3, findings.count { it.duplicate != null })
+    }
+
+    @Test fun whatsappBackupsAndPrivateAndroidFilesStayProtected() {
+        val findings = matchingFiles(
+            "Android/media/com.whatsapp/WhatsApp/Databases/msgstore.db.crypt14",
+            "Android/media/com.whatsapp/WhatsApp/Backups/settings",
+            "Android/data/com.whatsapp/files/document.pdf",
+            "Android/obb/com.whatsapp/files/document.pdf",
+            "Android/media/com.whatsapp/WhatsApp/Media/.hidden/document.pdf",
+            "Download/msgstore.db.crypt14",
+            "Download/archived-backup.7z",
+            "Download/application.sqlite3-wal",
+            mime = "application/pdf",
+        )
+        assertTrue(findings.all { it.category == Category.PROTECTED })
+        assertEquals(7, findings.count { it.duplicate != null })
+    }
+
+    @Test fun safeCleanTrashEntriesAreRecognizedAsTrashAndNeverChosenAsDuplicateKeeper() {
+        val trashUpper = entry(".SafeCleanTrash/1.trash", "image/jpeg", 16)
+        val trashLower = entry(".safecleantrash/2.trash", "image/jpeg", 16)
+        val relativeFallback = entry("3.trash", "image/jpeg", 16).copy(
+            canonicalKey = "content://provider/document/3",
+            relativePath = ".SafeCleanTrash/",
+        )
+        val regular = entry("Download/photo.jpg", "image/jpeg", 16)
+        val entries = listOf(trashUpper, trashLower, relativeFallback, regular)
+        val protection = ProtectionIndex(entries, emptyList())
+        assertTrue(protection.isTrash(trashUpper))
+        assertTrue(protection.isTrash(trashLower))
+        assertTrue(protection.isTrash(relativeFallback))
+        assertFalse(protection.isTrash(regular))
+
+        entries.forEachIndexed { index, file ->
+            reader.content[file.id] = "duplicate-payload"
+            reader.backing[file.id] = BackingFile(9, index + 1L)
+        }
+        val findings = analyze(entries)
+        val byId = findings.associateBy { it.entry.id }
+        assertEquals(Category.PROTECTED, byId.getValue(trashUpper.id).category)
+        assertEquals(Category.PROTECTED, byId.getValue(trashLower.id).category)
+        assertEquals(Category.PROTECTED, byId.getValue(relativeFallback.id).category)
+        assertNull(byId.getValue(regular.id).duplicate)
+        assertTrue(findings.none { it.duplicate?.keeper?.id in setOf(trashUpper.id, trashLower.id, relativeFallback.id) })
     }
 }

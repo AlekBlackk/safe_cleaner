@@ -1,45 +1,37 @@
 package ru.safeclean.ui.screens
 
-import android.graphics.Bitmap
-import android.os.CancellationSignal
-import android.os.OperationCanceledException
-import androidx.compose.foundation.Image
-import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.platform.LocalContext
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.asExecutor
-import kotlinx.coroutines.withContext
+import androidx.compose.ui.unit.dp
 import ru.safeclean.core.InventoryEntry
-import ru.safeclean.storage.AndroidAnalysisReader
-import java.io.IOException
+import ru.safeclean.ui.components.FileArtwork
+import ru.safeclean.ui.components.displayName
 
 @Composable
-internal fun ImagePreview(entry: InventoryEntry, dismiss: () -> Unit) {
-    val context = LocalContext.current.applicationContext
-    var image by remember(entry.id) { mutableStateOf<Bitmap?>(null) }
-    var finished by remember(entry.id) { mutableStateOf(false) }
-    val signal = remember(entry.id) { CancellationSignal() }
-    DisposableEffect(signal) { onDispose { Dispatchers.IO.asExecutor().execute(signal::cancel) } }
-    LaunchedEffect(entry.id) {
-        image = withContext(Dispatchers.IO) {
-            try {
-                AndroidAnalysisReader(context, signal).preview(entry)
-            } catch (_: IOException) { null }
-              catch (_: SecurityException) { null }
-              catch (_: OperationCanceledException) { null }
-        }
-        finished = true
-    }
-    AlertDialog(onDismissRequest = dismiss, title = { Text(entry.name) }, text = {
-        val bitmap = image
-        when {
-            bitmap != null -> Image(bitmap.asImageBitmap(), entry.name, Modifier.fillMaxWidth())
-            finished -> Text("Не удалось открыть изображение.")
-            else -> CircularProgressIndicator()
-        }
-    }, confirmButton = { TextButton(onClick = dismiss) { Text("Закрыть") } })
+internal fun ImagePreview(entry: InventoryEntry, comparison: InventoryEntry?, dismiss: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = dismiss,
+        title = { Text(if (comparison == null) "Предпросмотр" else "Сравнение изображений") },
+        text = {
+            if (comparison == null) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FileArtwork(entry, Modifier.fillMaxWidth().height(220.dp), large = true)
+                    Text(entry.displayName)
+                }
+            } else {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    for ((label, file) in listOf("Выбранный файл" to entry, "Похожий файл" to comparison)) {
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(label, style = MaterialTheme.typography.labelLarge)
+                            FileArtwork(file, Modifier.fillMaxWidth().aspectRatio(1f), large = true)
+                            Text(file.displayName, style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = dismiss) { Text("Закрыть") } },
+    )
 }

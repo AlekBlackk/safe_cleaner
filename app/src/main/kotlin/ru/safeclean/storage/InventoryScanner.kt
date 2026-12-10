@@ -11,6 +11,7 @@ import android.os.CancellationSignal
 import android.os.OperationCanceledException
 import android.provider.DocumentsContract
 import android.provider.DocumentsContract.Document as Doc
+import android.provider.MediaStore
 import android.provider.MediaStore.MediaColumns as Media
 import ru.safeclean.core.*
 import java.io.IOException
@@ -46,6 +47,7 @@ class InventoryScanner(context: Context) {
                 signal.throwIfCanceled()
                 val reader = Reader(scope, signal, skips)
                 when (scope.kind) {
+                    SourceKind.SHARED_STORAGE -> SharedStorage(app).scan(scope, signal, skips, collect)
                     SourceKind.SAF -> reader.documents(collect)
                     SourceKind.MEDIA_STORE -> reader.media(collect)
                     SourceKind.PREVIEW_CACHE -> readInventoryPart(scope, scope.uri, skips, signal::throwIfCanceled) {
@@ -56,6 +58,7 @@ class InventoryScanner(context: Context) {
         } catch (cancelled: OperationCanceledException) {
             if (!signal.isCanceled) throw cancelled
         }
+        onProgress(observed.size)
         return InventoryResult(entries, skips, signal.isCanceled)
     }
 
@@ -67,7 +70,7 @@ class InventoryScanner(context: Context) {
             read(tree) {
                 val root = documentId(tree, DocumentsContract.getTreeDocumentId(tree))
                 walkDocuments(root, signal::throwIfCanceled, { id, ancestors ->
-                    document(id, ancestors)
+                    document(id, ancestors)?.takeUnless(::isSafeCleanTrashEntry)
                 }, { parent, emit ->
                     val uri = Uri.parse(parent.uri)
                     read(uri) {
@@ -123,7 +126,12 @@ class InventoryScanner(context: Context) {
             }
             val columns = mutableListOf(Media._ID, Media.DISPLAY_NAME, Media.MIME_TYPE, Media.SIZE, Media.DATE_MODIFIED)
             if (Build.VERSION.SDK_INT >= 29) columns.addAll(listOf(Media.VOLUME_NAME, Media.RELATIVE_PATH))
-            if (Build.VERSION.SDK_INT >= 30) columns.add(Media.OWNER_PACKAGE_NAME)
+            val versions = if (Build.VERSION.SDK_INT >= 30) {
+                columns.addAll(listOf(Media.OWNER_PACKAGE_NAME, Media.GENERATION_ADDED, Media.GENERATION_MODIFIED))
+                read(collection) {
+                    MediaStore.getExternalVolumeNames(app).associateWith { MediaStore.getVersion(app, it) }
+                }.orEmpty()
+            } else emptyMap()
             read(collection) {
                 query(collection, columns.toTypedArray()) { rows ->
                     while (rows.moveToNext()) {
@@ -132,6 +140,7 @@ class InventoryScanner(context: Context) {
                         val name = rows.text(1)
                         val volume = if (Build.VERSION.SDK_INT >= 29) rows.text(5) else null
                         val path = if (Build.VERSION.SDK_INT >= 29) rows.text(6) else null
+                        if (isSafeCleanTrashRelativePath(path)) continue
                         val specific = if (volume == null) collection else collection.buildUpon()
                             .path("/" + (listOf(volume) + collection.pathSegments.drop(1)).joinToString("/")).build()
                         val uri = ContentUris.withAppendedId(specific, id)
@@ -139,10 +148,18 @@ class InventoryScanner(context: Context) {
                         val key = if (disk != null && path != null && name != null)
                             localKey(disk + ":" + path.trimEnd('/').let { if (it.isEmpty()) name else "$it/$name" })
                         else null
+                        val generation = if (Build.VERSION.SDK_INT >= 30) volume?.let(versions::get)?.let { version ->
+                            val added = rows.number(8)
+                            val modified = rows.number(9)
+                            if (added != null && added > 0 && modified != null && modified > 0)
+                                MediaGeneration(version, added, modified)
+                            else null
+                        } else null
                         collect(InventoryEntry(ObjectId(SourceKind.MEDIA_STORE, uri.toString()), scope,
                             emptyList(), name ?: id.toString(), rows.text(2), rows.number(3),
                             rows.number(4)?.times(1000), false, path, null, key,
-                            if (Build.VERSION.SDK_INT >= 30) rows.text(7) else null))
+                            if (Build.VERSION.SDK_INT >= 30) rows.text(7) else null,
+                            observedMediaGeneration = generation))
                     }
                     if (limited) skips += InventorySkip(scope, scope.uri, SkipReason.ACCESS_DENIED)
                 }
@@ -169,6 +186,17 @@ class InventoryScanner(context: Context) {
             extras.getString(DocumentsContract.EXTRA_ERROR) != null
         fun Cursor.number(index: Int): Long? = if (isNull(index)) null else getLong(index).takeIf { it >= 0 }
     }
+}
+
+internal fun isSafeCleanTrashRelativePath(relativePath: String?): Boolean {
+    val first = relativePath?.trimStart('/')?.substringBefore('/') ?: return false
+    return first.equals(SAFE_CLEAN_TRASH_DIR, ignoreCase = true)
+}
+
+private fun isSafeCleanTrashEntry(entry: InventoryEntry): Boolean {
+    val localPath = entry.canonicalKey?.takeIf { it.startsWith("local:") }
+        ?.substringAfter("local:")?.substringAfter(':')
+    return isSafeCleanTrashRelativePath(localPath ?: entry.relativePath)
 }
 
 internal fun mediaReadPermission(collection: Uri): String = when {

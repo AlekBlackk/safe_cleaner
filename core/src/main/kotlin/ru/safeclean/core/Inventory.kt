@@ -3,9 +3,10 @@ package ru.safeclean.core
 import java.io.FileNotFoundException
 import java.io.IOException
 
-enum class SourceKind { SAF, MEDIA_STORE, PREVIEW_CACHE }
+enum class SourceKind { SAF, MEDIA_STORE, PREVIEW_CACHE, SHARED_STORAGE }
 data class AccessScope(val kind: SourceKind, val uri: String)
 data class ObjectId(val kind: SourceKind, val uri: String)
+data class MediaGeneration(val version: String, val added: Long, val modified: Long)
 
 data class InventoryEntry(
     val id: ObjectId,
@@ -20,11 +21,16 @@ data class InventoryEntry(
     val documentFlags: Int?,
     val canonicalKey: String?,
     val ownerPackage: String? = null,
+    val observedFileStamp: FileStamp? = null,
+    val observedMediaGeneration: MediaGeneration? = null,
 ) {
     val observationKey: String get() = canonicalKey ?: "${id.kind}:${id.uri}"
 }
 
 enum class SkipReason { ACCESS_DENIED, DISAPPEARED, READ_FAILURE, INCOMPLETE }
+
+val InventoryEntry.isTachiyomiBackup: Boolean
+    get() = !isDirectory && name.endsWith(".tachibk", ignoreCase = true)
 
 fun documentMetadataSkip(incomplete: Boolean, hasRow: Boolean): SkipReason? = when {
     incomplete -> SkipReason.INCOMPLETE
