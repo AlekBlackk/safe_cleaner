@@ -60,6 +60,7 @@ internal data class InventoryState(
     val phaseCompleted: Int = 0,
     val phaseTotal: Int? = null,
     val unavailableTrees: Set<String> = emptySet(),
+    val savedSummary: OverviewFindingsSummary? = null,
 )
 
 internal enum class NoticeDestination { TRASH, JOURNAL }
@@ -180,6 +181,7 @@ internal class InventoryViewModel(application: Application) : AndroidViewModel(a
         fullStorageAccess = sources.fullStorageAccess(),
         lastCompletedMillis = scanPreferences.getLong("completed", 0).takeIf { it > 0 },
         unavailableTrees = sources.unavailableTrees(),
+        savedSummary = decodeOverviewSummary(scanPreferences.getString("overview_summary", null)),
     )
     private val policyMutex = Mutex()
     private val policyState = MutableStateFlow(PolicyState())
@@ -383,14 +385,28 @@ internal class InventoryViewModel(application: Application) : AndroidViewModel(a
                     )
                 }
                 val completed = if (result.inventory.cancelled) current.value.lastCompletedMillis
-                    else System.currentTimeMillis().also { scanPreferences.edit().putLong("completed", it).apply() }
+                    else System.currentTimeMillis()
                 val duration = android.os.SystemClock.elapsedRealtime() - startedAt
-                if (!result.inventory.cancelled) {
-                    scanPreferences.edit().putLong("duration", duration).putInt("duration_scope", scopeKey).apply()
+                val persistedSummary = if (result.inventory.cancelled) null
+                    else buildOverviewFindingsSummary(result.inventory, result.analysis)
+                if (!result.inventory.cancelled && completed != null && persistedSummary != null) {
+                    scanPreferences.edit()
+                        .putLong("completed", completed)
+                        .putLong("duration", duration)
+                        .putInt("duration_scope", scopeKey)
+                        .putString("overview_summary", encodeOverviewSummary(persistedSummary))
+                        .apply()
                 }
-                current.update { it.copy(durationMillis = duration, count = result.inventory.uniqueEntries.size, result = result.inventory,
-                    lastCompletedMillis = completed,
-                    analysis = result.analysis) }
+                current.update {
+                    it.copy(
+                        durationMillis = duration,
+                        count = result.inventory.uniqueEntries.size,
+                        result = result.inventory,
+                        lastCompletedMillis = completed,
+                        analysis = result.analysis,
+                        savedSummary = persistedSummary ?: it.savedSummary,
+                    )
+                }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: IOException) {
@@ -613,6 +629,13 @@ internal class InventoryViewModel(application: Application) : AndroidViewModel(a
                     })
                 },
             )
+        }
+        val snapshot = current.value
+        val updatedInventory = snapshot.result
+        if (updatedInventory != null && !updatedInventory.cancelled) {
+            val updatedSummary = buildOverviewFindingsSummary(updatedInventory, snapshot.analysis)
+            scanPreferences.edit().putString("overview_summary", encodeOverviewSummary(updatedSummary)).apply()
+            current.update { it.copy(savedSummary = updatedSummary) }
         }
     }
 

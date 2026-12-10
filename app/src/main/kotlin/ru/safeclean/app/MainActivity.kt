@@ -171,6 +171,9 @@ class MainActivity : ComponentActivity() {
                 LifecycleResumeEffect(Unit) {
                     inventory.refreshSourceAccess()
                     originalAccess = inventory.originalMediaAccess()
+                    if (page.isEmpty() && destination == Destination.OVERVIEW) {
+                        overview.refresh()
+                    }
                     if (page.isEmpty() && destination == Destination.TRASH && !cleanup.busy) {
                         inventory.refreshJournal()
                     }
@@ -213,9 +216,14 @@ class MainActivity : ComponentActivity() {
                     destination = Destination.TRASH
                     page = ""
                 }
-                val check: () -> Unit = {
-                    focusCategory = null
+                val startScan: (Category?) -> Unit = { targetCategory ->
                     if (!cleanup.busy && !waitingForScanAccess) {
+                        if (targetCategory != null) {
+                            focusCategory = targetCategory
+                            focusRequest++
+                        } else if (!selection.running) {
+                            focusCategory = null
+                        }
                         page = "inventory"
                         if (!selection.running) {
                             if (inventory.shouldRequestStorageAccess()) requestStorage()
@@ -226,6 +234,7 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                 }
+                val check: () -> Unit = { startScan(null) }
                 BoxWithConstraints(Modifier.fillMaxSize()) {
                     val wide = maxWidth >= 600.dp
                     val topLevel = page.isEmpty()
@@ -317,10 +326,18 @@ class MainActivity : ComponentActivity() {
                                             openSources = { page = "sources-settings" },
                                         )
                                         else -> when (destination) {
-                                            Destination.OVERVIEW -> OverviewScreen(volume, overview::refresh, selection,
-                                                { navigate(Destination.MEMORY) },
-                                                { focusCategory = null; page = "inventory" }, check,
-                                                openSources = { page = "sources" })
+                                            Destination.OVERVIEW -> OverviewScreen(
+                                                volume = volume,
+                                                refresh = overview::refresh,
+                                                state = selection,
+                                                cleanup = cleanup,
+                                                openResults = { focusCategory = null; page = "inventory" },
+                                                openCategory = { focusCategory = it; focusRequest++; page = "inventory" },
+                                                scanCategory = { startScan(it) },
+                                                openInventory = check,
+                                                openSources = { page = "sources" },
+                                                openTrash = { navigate(Destination.TRASH) },
+                                            )
                                             Destination.MEMORY -> MemoryScreen(
                                                 volume = volume,
                                                 refreshVolume = overview::refresh,

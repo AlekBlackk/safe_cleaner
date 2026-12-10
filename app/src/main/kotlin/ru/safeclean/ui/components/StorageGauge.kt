@@ -68,7 +68,7 @@ internal fun StorageGauge(capacity: StorageCapacity) {
             modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
             contentAlignment = Alignment.Center,
         ) {
-            Canvas(Modifier.widthIn(max = 218.dp).fillMaxWidth().aspectRatio(1f).background(
+            Canvas(Modifier.widthIn(max = 180.dp).fillMaxWidth().aspectRatio(1f).background(
                 Brush.radialGradient(listOf(colors.primary.copy(alpha = 0.13f), colors.surface)), CircleShape,
             )) {
                 val radius = size.minDimension / 2 - 11.dp.toPx()
@@ -107,7 +107,7 @@ private fun FreeSpace(bytes: Long) {
     val value = label.substringBeforeLast(" ")
     val unit = label.substringAfterLast(" ")
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(value, style = TextStyle(fontSize = 44.sp, lineHeight = 48.sp,
+        Text(value, style = TextStyle(fontSize = 38.sp, lineHeight = 42.sp,
             fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum"), textAlign = TextAlign.Center)
         Text("$unit свободно", color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
     }
