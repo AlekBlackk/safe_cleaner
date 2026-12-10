@@ -42,6 +42,7 @@ public abstract class SafeCleanDatabase extends RoomDatabase {
         void unprotect(String source, String uri);
         @Query("SELECT * FROM rules ORDER BY version DESC LIMIT 1") Rules latestRules();
         @Insert(onConflict = OnConflictStrategy.IGNORE) void installRules(Rules row);
+        @Insert(onConflict = OnConflictStrategy.REPLACE) void saveRules(Rules row);
     }
 
     public abstract PolicyDao policy();

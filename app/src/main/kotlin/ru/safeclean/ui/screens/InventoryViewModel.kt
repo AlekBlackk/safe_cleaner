@@ -250,6 +250,20 @@ internal class InventoryViewModel(application: Application) : AndroidViewModel(a
             }
         }
     }
+
+    fun updateRules(oldDays: Int, largeBytes: Long) {
+        if (signal != null || cleanupState.value.busy) return
+        viewModelScope.launch {
+            try {
+                val updated = withContext(Dispatchers.IO) {
+                    ScanPolicy(getApplication()).updateRules(oldDays, largeBytes)
+                }
+                policyState.update { it.copy(rules = updated, failed = false) }
+            } catch (_: android.database.sqlite.SQLiteException) {
+                policyState.update { it.copy(failed = true) }
+            }
+        }
+    }
     private val current = MutableStateFlow(selection())
     val state = current.asStateFlow()
     private val operations = CleanupOperations(application)

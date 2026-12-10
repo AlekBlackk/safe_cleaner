@@ -17,6 +17,17 @@ class ScanPolicy(context: Context) {
         return AnalysisRules(latest.version, latest.oldDays, latest.largeBytes)
     }
 
+    fun updateRules(oldDays: Int, largeBytes: Long): AnalysisRules = synchronized(rulesLock) {
+        val version = dao.latestRules()?.version ?: AnalysisRules().version
+        val updated = AnalysisRules(version, oldDays, largeBytes)
+        dao.saveRules(SafeCleanDatabase.Rules().apply {
+            this.version = updated.version
+            this.oldDays = updated.oldDays
+            this.largeBytes = updated.largeBytes
+        })
+        updated
+    }
+
     fun exclusions(): List<Exclusion> = dao.exclusions().map {
         Exclusion(ObjectId(SourceKind.valueOf(it.source), it.uri), it.canonicalKey, it.directory)
     }
@@ -35,5 +46,8 @@ class ScanPolicy(context: Context) {
     internal fun <T> withExclusions(block: (List<Exclusion>) -> T): T =
         synchronized(exclusionLock) { block(exclusions()) }
 
-    private companion object { val exclusionLock = Any() }
+    private companion object {
+        val exclusionLock = Any()
+        val rulesLock = Any()
+    }
 }
