@@ -1,6 +1,24 @@
+# Gradle и локальная настройка Android Studio
 .gradle/
 .kotlin/
 .idea/
 **/build/
 local.properties
 *.iml
+
+# Внутренние материалы проекта
+/docs/
+/AGENTS.md
+/CLAUDE.md
+/.agents/
+/.claude/
+/.codex/
+
+# Локальные ключи, настройки подписи и артефакты публикации
+keystore.properties
+signing.properties
+*.jks
+*.keystore
+*.apk
+*.aab
+/dist/
