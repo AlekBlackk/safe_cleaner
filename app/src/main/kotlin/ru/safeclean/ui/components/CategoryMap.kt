@@ -18,7 +18,12 @@ import androidx.compose.ui.unit.dp
 import ru.safeclean.ui.theme.SafeCleanSpacing
 import ru.safeclean.ui.theme.TabularNumberStyle
 
-internal data class MapSegment(val title: String, val size: Long?, val color: Color)
+internal data class MapSegment(
+    val title: String,
+    val size: Long?,
+    val color: Color,
+    val subtitle: String? = null,
+)
 
 @Composable
 internal fun CategoryMap(segments: List<MapSegment>, onSelect: ((Int) -> Unit)? = null) {
@@ -89,7 +94,19 @@ internal fun CategoryMap(segments: List<MapSegment>, onSelect: ((Int) -> Unit)? 
                         modifier = Modifier.size(12.dp),
                         content = {},
                     )
-                    Text(segment.title, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                    Column(
+                        Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text(segment.title, style = MaterialTheme.typography.bodyMedium)
+                        if (!segment.subtitle.isNullOrBlank()) {
+                            Text(
+                                segment.subtitle,
+                                color = colors.onSurfaceVariant,
+                                style = MaterialTheme.typography.bodySmall.merge(TabularNumberStyle),
+                            )
+                        }
+                    }
                     Text(
                         segment.size?.let(::formatBytes) ?: "Размер неизвестен",
                         style = MaterialTheme.typography.labelLarge.merge(TabularNumberStyle),

@@ -25,7 +25,9 @@ internal class OverviewViewModel(application: Application) : AndroidViewModel(ap
     init { refresh() }
 
     fun refresh() {
-        current.value = VolumeState.Loading
+        if (current.value !is VolumeState.Ready) {
+            current.value = VolumeState.Loading
+        }
         viewModelScope.launch {
             current.value = withContext(Dispatchers.IO) {
                 try {

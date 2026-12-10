@@ -321,8 +321,16 @@ class MainActivity : ComponentActivity() {
                                                 { navigate(Destination.MEMORY) },
                                                 { focusCategory = null; page = "inventory" }, check,
                                                 openSources = { page = "sources" })
-                                            Destination.MEMORY -> MemoryScreen(volume, selection, inventory,
-                                                { focusCategory = it; focusRequest++; page = "inventory" }, check)
+                                            Destination.MEMORY -> MemoryScreen(
+                                                volume = volume,
+                                                refreshVolume = overview::refresh,
+                                                state = selection,
+                                                cleanup = cleanup,
+                                                model = inventory,
+                                                openCategory = { focusCategory = it; focusRequest++; page = "inventory" },
+                                                openTrash = { navigate(Destination.TRASH) },
+                                                scan = check,
+                                            )
                                             Destination.TRASH -> TrashScreen(
                                                 cleanup, originalAccess, openOriginalPermission,
                                                 inventory::restore, inventory::deleteTrashed,

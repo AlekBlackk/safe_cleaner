@@ -29,10 +29,12 @@ import ru.safeclean.core.Category
 import ru.safeclean.core.SafetyLevel
 import ru.safeclean.core.SourceKind
 import ru.safeclean.core.ObjectId
+import ru.safeclean.core.StorageCapacity
 import ru.safeclean.core.chooseDuplicateKeeper
 import ru.safeclean.persistence.SafeCleanDatabase.Action
 import ru.safeclean.persistence.ScanPolicy
 import ru.safeclean.storage.ApplicationUsage
+import ru.safeclean.storage.StorageBreakdown
 import ru.safeclean.storage.ScanPhase
 import ru.safeclean.storage.ScanAnalysis
 import ru.safeclean.storage.SourceSelection
@@ -194,6 +196,11 @@ internal class InventoryViewModel(application: Application) : AndroidViewModel(a
         val age = policyMutex.withLock { ScanPolicy(app).rules().oldDays }
         ApplicationUsage(app).read(signal, age, System.currentTimeMillis())
     }
+
+    suspend fun readStorageBreakdown(capacity: StorageCapacity, signal: CancellationSignal): StorageBreakdown? =
+        withContext(Dispatchers.IO) {
+            ru.safeclean.storage.readStorageBreakdown(getApplication(), capacity, signal)
+        }
 
     fun refreshPolicy() {
         viewModelScope.launch { readPolicy() }
